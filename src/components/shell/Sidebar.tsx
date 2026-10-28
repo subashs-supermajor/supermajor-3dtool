@@ -1,0 +1,139 @@
+import React from 'react';
+import { Link } from 'react-router-dom';
+import {
+  HomeIcon,
+  GridIcon,
+  ArchiveIcon,
+  PlusIcon,
+  UsersIcon,
+  SettingsIcon,
+  ShieldIcon,
+  BoxIcon,
+  ChevronLeftIcon,
+} from '../icons';
+import { useStore } from '../../state/store';
+import { useAuth } from '../../context/AuthContext';
+
+export type MainView = 'home' | 'all' | 'archived' | 'team' | 'settings' | 'upload' | 'project';
+
+interface SidebarProps {
+  currentView: MainView;
+  selectedProjectId: string | null;
+  onNavigate: (view: MainView, projectId?: string | null) => void;
+  onOpenNewProject: () => void;
+  collapsed?: boolean;
+  onToggle?: () => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  currentView,
+  selectedProjectId,
+  onNavigate,
+  onOpenNewProject,
+  collapsed = false,
+  onToggle,
+}) => {
+  const { org, projects, archived, teamMembers } = useStore();
+  const { role, currentUser } = useAuth();
+
+  const userDisplayName = currentUser
+    ? `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || currentUser.username || currentUser.email?.split('@')[0] || 'User'
+    : 'User';
+
+  const getDashboardPath = () => {
+    if (role === 'SUPER_ADMIN') return '/super-admin/dashboard';
+    if (role === 'ADMIN') return '/admin/dashboard';
+    return '/projects';
+  };
+
+  const totalModels = projects.reduce((acc, p) => acc + p.models.length, 0);
+  const storagePct = Math.min(100, (org.storage.u / org.storage.t) * 100);
+  const modelsPct = Math.min(100, (totalModels / org.models.t) * 100);
+
+  return (
+    <aside className={`side ${collapsed ? 'collapsed' : ''}`}>
+      <div className="side-h">
+        <Link to={getDashboardPath()} style={{ display: 'block', marginBottom: '12px', textDecoration: 'none' }}>
+          <span className="brand-name">Super Major</span>
+        </Link>
+        <h2 title={userDisplayName} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {userDisplayName}
+        </h2>
+        <div className="p">Studio workspace</div>
+      </div>
+
+      <div className="side-n">
+        {collapsed && (
+          <Link
+            to={getDashboardPath()}
+            title="Super Major"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0 10px', textDecoration: 'none' }}
+          >
+            <span className="brand-mark">SM</span>
+          </Link>
+        )}
+        <button
+          className={`sn ${currentView === 'home' && !selectedProjectId ? 'on' : ''}`}
+          onClick={() => onNavigate('home', null)}
+          title="Home"
+        >
+          <HomeIcon size={15} />
+          <span>Home</span>
+        </button>
+
+        <button
+          className={`sn ${currentView === 'all' && !selectedProjectId ? 'on' : ''}`}
+          onClick={() => onNavigate('all', null)}
+          title="All models"
+        >
+          <GridIcon size={15} />
+          <span>All models</span>
+          <span className="ct">{totalModels}</span>
+        </button>
+
+        <button
+          className={`sn ${currentView === 'archived' && !selectedProjectId ? 'on' : ''}`}
+          onClick={() => onNavigate('archived', null)}
+          title="Archived"
+        >
+          <ArchiveIcon size={15} />
+          <span>Archived</span>
+          <span className="ct">{archived.length}</span>
+        </button>
+
+        <div style={{ height: '8px' }} />
+
+        <button className="sn" onClick={onOpenNewProject} title="New project">
+          <PlusIcon size={15} />
+          <span>New project</span>
+        </button>
+
+        <button
+          className={`sn ${currentView === 'team' && !selectedProjectId ? 'on' : ''}`}
+          onClick={() => onNavigate('team', null)}
+          title="Team members"
+        >
+          <UsersIcon size={15} />
+          <span>Team members</span>
+          <span className="ct">{teamMembers.length}</span>
+        </button>
+
+        <Link to="/profile" className="sn" title="Profile & Security">
+          <ShieldIcon size={15} />
+          <span>Profile &amp; Security</span>
+        </Link>
+
+        <button
+          className={`sn ${currentView === 'settings' && !selectedProjectId ? 'on' : ''}`}
+          onClick={() => onNavigate('settings', null)}
+          title="Settings"
+        >
+          <SettingsIcon size={15} />
+          <span>Settings</span>
+        </button>
+      </div>
+
+
+    </aside>
+  );
+};

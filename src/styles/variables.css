@@ -1,0 +1,55 @@
+:root {
+  /* Warm neutral canvas — editorial & material, not tech */
+  --ink: #16150F;
+  --ink-2: #57534A;
+  --ink-3: #8B857A;
+  --paper: #FFFFFF;
+  --bg: #F7F5F1;
+  --sunken: #EFEBE3;
+  --line: #E5E0D6;
+  --line-2: #D2CCBF;
+
+  /* Primary Accent — intentional, warm clay orange */
+  --accent: #C05621;
+  --accent-h: #A44817;
+  --accent-bg: #FBEEE5;
+
+  /* Earthy support palette — chips and categories */
+  --clay: #C05621;
+  --clay-bg: #FBEEE5;
+  --moss: #4A7C59;
+  --moss-bg: #EAF1EC;
+  --slate: #40557A;
+  --slate-bg: #ECEFF5;
+  --ochre: #A87A22;
+  --ochre-bg: #F7F0DE;
+
+  /* Semantic status colors */
+  --green: #4A7C59;
+  --green-bg: #EAF1EC;
+  --yellow: #A87A22;
+  --yellow-bg: #F7F0DE;
+  --red: #B23B2E;
+  --red-bg: #F9EBE9;
+  --blue: #40557A;
+  --blue-bg: #ECEFF5;
+  --purple: #6B5B95;
+  --purple-bg: #F0EDF6;
+  --orange: #C05621;
+  --orange-h: #A44817;
+  --orange-bg: #FBEEE5;
+
+  /* Viewport canvas */
+  --vp: #EFEDE9;
+  --vp-dark: #1A1917;
+  --vp-line: #DDD8CE;
+
+  /* Radii */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+
+  /* Transitions */
+  --fast: 120ms cubic-bezier(.2, 0, .2, 1);
+  --base: 200ms cubic-bezier(.2, 0, .2, 1);
+}

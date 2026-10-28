@@ -1,0 +1,52 @@
+{
+  "name": "super-major-3d",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:mobile": "vite --mode mobile",
+    "server": "node server/index.js",
+    "start": "node server/index.js",
+    "dev:all": "concurrently -k -n api,web -c blue,green \"npm:server\" \"npm:dev\"",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test:ar": "node --experimental-strip-types --no-warnings --test src/services/ar/fitCheck.test.ts src/services/ar/browserSupport.test.ts",
+    "s3:cors": "node server/scripts/apply-s3-cors.js",
+    "s3:backfill-owners": "node server/scripts/backfill-owners.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1123.0",
+    "@aws-sdk/client-s3": "^3.1119.0",
+    "@aws-sdk/s3-request-presigner": "^3.1123.0",
+    "@aws-sdk/util-dynamodb": "^3.996.9",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "@google/model-viewer": "^4.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "fix-webm-duration": "^1.0.6",
+    "lucide-react": "^1.35.0",
+    "meshoptimizer": "^0.22.0",
+    "multer": "^2.0.1",
+    "qrcode.react": "^4.2.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^7.18.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.3",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-basic-ssl": "^1.2.0",
+    "@vitejs/plugin-react": "^4.3.3",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

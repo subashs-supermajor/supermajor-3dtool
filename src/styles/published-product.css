@@ -1,0 +1,678 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   Published product page (/:username/:project): product layout around the
+   existing 3D viewer. Phones: one column (details → model → finishes → CTA).
+   Desktop: model on the left, details and actions in a column on the right.
+   Embeds (?embed=true) and full-screen AR keep the original full-bleed viewer.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.pubp {
+  --pubp-paper: #f4f3ef;
+  --pubp-ink: #16150f;
+  --pubp-ink-2: #57534a;
+  --pubp-line: #e2ddd2;
+  --pubp-surface: #fff;
+  --pubp-on-ink: #fff;
+  --pubp-vh: 100vh;
+  position: relative;
+  min-height: var(--pubp-vh);
+  width: 100%;
+  background: var(--pubp-paper);
+  color: var(--pubp-ink);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  display: flex;
+  flex-direction: column;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 22px calc(14px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+
+@supports (height: 100dvh) {
+  .pubp {
+    --pubp-vh: 100dvh;
+  }
+}
+
+.pubp *,
+.pubp *::before,
+.pubp *::after {
+  box-sizing: border-box;
+}
+
+.pubp button:focus-visible {
+  outline: 2px solid #4b7bec;
+  outline-offset: 2px;
+}
+
+.pubp-close {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--pubp-surface);
+  color: var(--pubp-ink);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  flex: none;
+  align-self: flex-start;
+}
+
+/* The editor arrow is a desktop control. */
+.pubp-edit {
+  display: none;
+}
+
+.pubp-head {
+  margin-top: 28px;
+}
+
+.pubp-eyebrow {
+  font-size: 13px;
+  color: var(--pubp-ink-2);
+  margin: 0;
+}
+
+.pubp-title {
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  margin: 10px 0 8px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.pubp-meta {
+  font-size: 13px;
+  color: var(--pubp-ink-2);
+  margin: 0;
+}
+
+/* The existing <main> 3D area */
+.pubp-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 320px;
+  margin: 8px -22px 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The stage's height comes from the layout (flex/grid), so the viewer is pinned to
+   it rather than relying on height: 100% of an auto-height parent (which is 0). */
+.pubp-stage > model-viewer {
+  position: absolute !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  background: transparent;
+  --poster-color: transparent;
+}
+
+/* Short phones: keep the button on screen. */
+@media (max-width: 899px) and (max-height: 760px) {
+  .pubp-head {
+    margin-top: 14px;
+  }
+
+  .pubp-title {
+    margin: 6px 0 4px;
+  }
+
+  .pubp-stage {
+    min-height: 220px;
+  }
+
+  .pubp-hint {
+    margin: 2px 0 12px;
+  }
+
+  .pubp-variants {
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+}
+
+.pubp-ground {
+  position: absolute;
+  left: 11%;
+  right: 11%;
+  bottom: 12%;
+  height: 15%;
+  border: 1px solid var(--pubp-line);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.035), transparent);
+  pointer-events: none;
+}
+
+.pubp-hint {
+  text-align: center;
+  font-size: 13px;
+  color: var(--pubp-ink-2);
+  margin: 6px 0 20px;
+}
+
+.pubp-variants {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 26px;
+}
+
+.pubp-variants__label {
+  font-size: 13px;
+  color: var(--pubp-ink-2);
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.pubp-variants__row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  max-width: 100%;
+}
+
+.pubp-swatch {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  background: transparent;
+  padding: 3px;
+  cursor: pointer;
+  flex: none;
+}
+
+.pubp-swatch[aria-checked='true'] {
+  border-color: var(--pubp-ink);
+}
+
+.pubp-swatch__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  background-color: #fff;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.pubp-cta {
+  width: 100%;
+  height: 54px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--pubp-ink);
+  color: var(--pubp-on-ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.pubp-cta:active {
+  transform: scale(0.985);
+}
+
+.pubp-cta:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pubp-footer {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--pubp-ink-2);
+  margin: 16px 0 0;
+}
+
+/* ── Desktop: model left, details right ───────────────────────────────── */
+@media (min-width: 900px) {
+  .pubp {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
+    grid-template-rows: 1fr auto auto auto auto 1fr;
+    grid-template-areas:
+      'stage .'
+      'stage head'
+      'stage variants'
+      'stage cta'
+      'stage foot'
+      'stage .';
+    column-gap: clamp(32px, 5vw, 80px);
+    height: var(--pubp-vh);
+    padding: 0 clamp(32px, 5vw, 72px) 0 0;
+  }
+
+  .pubp-close {
+    position: absolute;
+    top: 24px;
+    left: 24px;
+    z-index: 5;
+  }
+
+  /* "Edit this project" arrow first, the close button beside it. */
+  .pubp-edit {
+    display: grid;
+  }
+
+  .pubp-edit + .pubp-close {
+    left: 80px;
+  }
+
+  .pubp-head {
+    grid-area: head;
+    margin: 0 0 28px;
+  }
+
+  .pubp-title {
+    font-size: 32px;
+    margin: 12px 0 10px;
+  }
+
+  .pubp-eyebrow,
+  .pubp-meta {
+    font-size: 14px;
+  }
+
+  .pubp-stage {
+    grid-area: stage;
+    margin: 0;
+    min-height: 0;
+    height: 100%;
+  }
+
+  /* Room around the model, and clear of the hint and close button. */
+  .pubp-stage > model-viewer {
+    inset: 88px 0 104px clamp(32px, 4vw, 64px);
+    width: auto !important;
+    height: auto !important;
+  }
+
+  .pubp-ground {
+    left: 14%;
+    right: 8%;
+    bottom: 120px;
+    height: 13%;
+  }
+
+  /* Hint sits under the model, inside the stage column. */
+  .pubp-hint {
+    grid-area: stage;
+    align-self: end;
+    justify-self: center;
+    margin: 0 0 28px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .pubp-variants {
+    grid-area: variants;
+    align-items: flex-start;
+    margin-bottom: 32px;
+  }
+
+  .pubp-variants__label {
+    text-align: left;
+  }
+
+  .pubp-variants__row {
+    justify-content: flex-start;
+  }
+
+  .pubp-cta {
+    grid-area: cta;
+    max-width: 440px;
+  }
+
+  .pubp-footer {
+    grid-area: foot;
+    text-align: left;
+    margin-top: 18px;
+  }
+}
+
+/* ── Loading (whole page, and over the 3D stage) ───────────────────────── */
+.pubp-loading {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 24px;
+  box-sizing: border-box;
+  background: #f4f3ef;
+  color: var(--pubp-ink, #16150f);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-align: center;
+}
+
+@supports (height: 100dvh) {
+  .pubp-loading {
+    min-height: 100dvh;
+  }
+}
+
+/* Over the stage: no panel of its own, so the page (and its scene colour) shows through. */
+.pubp-loading--stage {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  min-height: 0;
+  background: transparent;
+  pointer-events: auto;
+}
+
+.pubp-loading__spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--pubp-line, #e2ddd2);
+  border-top-color: var(--pubp-ink, #16150f);
+  animation: pubp-spin 0.9s linear infinite;
+  margin-bottom: 20px;
+}
+
+.pubp-loading__title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.pubp-loading__text {
+  margin: 0;
+  max-width: 300px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--pubp-ink-2, #57534a);
+  overflow-wrap: anywhere;
+}
+
+.pubp-loading__bar {
+  position: relative;
+  display: block;
+  width: 160px;
+  height: 2px;
+  margin-top: 22px;
+  border-radius: 999px;
+  background: var(--pubp-line, #e2ddd2);
+  overflow: hidden;
+}
+
+.pubp-loading__bar > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -40%;
+  width: 40%;
+  border-radius: 999px;
+  background: var(--pubp-ink, #16150f);
+  animation: pubp-indeterminate 1.4s ease-in-out infinite;
+  transition: width 0.22s ease-out;
+}
+
+.pubp-loading__pct {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--pubp-ink-2, #57534a);
+  font-variant-numeric: tabular-nums;
+}
+
+.pubp-loading__retry {
+  width: auto;
+  min-width: 180px;
+  margin-top: 22px;
+  padding: 0 28px;
+}
+
+.pubp-loading__link {
+  margin-top: 16px;
+  border: 0;
+  background: transparent;
+  color: var(--pubp-ink-2, #57534a);
+  font: inherit;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  padding: 6px 12px;
+}
+
+@keyframes pubp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pubp-indeterminate {
+  0% { left: -40%; width: 40%; }
+  50% { left: 40%; width: 50%; }
+  100% { left: 100%; width: 30%; }
+}
+
+/* ── AR help / QR window ──────────────────────────────────────────────── */
+.pubp-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(22, 21, 15, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: pubp-fade 0.2s ease;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.pubp-sheet {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  max-height: min(640px, calc(100vh - 32px));
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 28px 22px 24px;
+  border-radius: 24px;
+  background: #f4f3ef;
+  color: #16150f;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.pubp-sheet *,
+.pubp-sheet *::before,
+.pubp-sheet *::after {
+  box-sizing: border-box;
+}
+
+.pubp-sheet__close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 0;
+  background: #fff;
+  color: #16150f;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+}
+
+.pubp-sheet__title {
+  margin: 8px 48px 10px;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+.pubp-sheet__text {
+  margin: 0 0 22px;
+  max-width: 330px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #57534a;
+}
+
+.pubp-sheet__actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.pubp-sheet__btn {
+  width: 100%;
+  height: 54px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.pubp-sheet__btn:active {
+  transform: scale(0.985);
+}
+
+.pubp-sheet__btn--primary {
+  border: 0;
+  background: #16150f;
+  color: #fff;
+}
+
+/* The loader sits on the page itself, so its button follows the page colours. */
+.pubp-loading .pubp-sheet__btn--primary {
+  background: var(--pubp-ink, #16150f);
+  color: var(--pubp-on-ink, #fff);
+}
+
+.pubp-sheet__btn--secondary {
+  border: 1px solid #16150f;
+  background: transparent;
+  color: #16150f;
+}
+
+.pubp-sheet button:focus-visible,
+.pubp-sheet a:focus-visible,
+.pubp-loading button:focus-visible {
+  outline: 2px solid #4b7bec;
+  outline-offset: 2px;
+}
+
+.pubp-sheet__note {
+  width: 100%;
+  max-width: 330px;
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #fff;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #57534a;
+}
+
+.pubp-sheet__note--warn {
+  color: #9b2c1f;
+}
+
+.pubp-sheet__qr {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  max-width: 100%;
+  margin-bottom: 20px;
+  padding: 14px;
+  border-radius: 18px;
+  background: #fff;
+}
+
+.pubp-sheet__project {
+  width: 100%;
+  padding-top: 18px;
+  border-top: 1px solid #e2ddd2;
+}
+
+.pubp-sheet__label {
+  font-size: 12px;
+  color: #57534a;
+  margin-bottom: 4px;
+}
+
+.pubp-sheet__name {
+  font-size: 16px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.pubp-sheet__hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #57534a;
+}
+
+@keyframes pubp-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pubp-cta,
+  .pubp-sheet__btn {
+    transition: none;
+  }
+
+  .pubp-loading__spinner,
+  .pubp-loading__bar > span,
+  .pubp-sheet-backdrop {
+    animation-duration: 2.4s;
+  }
+}
+
+/* Round mark above the title of the "launch AR" window (QR-code visits). */
+.pubp-sheet__icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #fff;
+  color: #16150f;
+  display: grid;
+  place-items: center;
+  margin: 4px 0 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+a.pubp-cta {
+  text-decoration: none;
+}

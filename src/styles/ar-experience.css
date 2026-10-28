@@ -1,0 +1,1131 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   End-user AR experience (/try/...). Everything is scoped under .arx so it
+   never leaks into the studio, admin or published-viewer styles.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.arx {
+  /* iOS Safari < 15.4 has no dvh: fall back to vh. */
+  --arx-vh: 100vh;
+  --arx-paper: #f4f3ef;
+  --arx-ink: #16150f;
+  --arx-ink-2: #57534a;
+  --arx-ink-3: #8b857a;
+  --arx-line: #e2ddd2;
+  --arx-glass: rgba(38, 35, 31, 0.62);
+  --arx-glass-strong: rgba(30, 28, 25, 0.78);
+  --arx-glass-line: rgba(255, 255, 255, 0.14);
+  --arx-ok: #2f9e57;
+  --arx-ok-ink: #1f7a40;
+  --arx-bad: #d8402f;
+  --arx-warn: #b7791f;
+  --arx-radius: 999px;
+  --arx-safe-top: env(safe-area-inset-top, 0px);
+  --arx-safe-bottom: env(safe-area-inset-bottom, 0px);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: var(--arx-ink);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@supports (height: 100dvh) {
+  .arx {
+    --arx-vh: 100dvh;
+  }
+}
+
+.arx *,
+.arx *::before,
+.arx *::after {
+  box-sizing: border-box;
+}
+
+.arx button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.arx button:focus-visible,
+.arx input:focus-visible,
+.arx [tabindex]:focus-visible {
+  outline: 2px solid #4b7bec;
+  outline-offset: 2px;
+}
+
+.arx-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ── Product preview (light) ───────────────────────────────────────────── */
+
+.arx-preview {
+  min-height: var(--arx-vh, 100vh);
+  background: var(--arx-paper);
+  display: flex;
+  justify-content: center;
+}
+
+.arx-preview__col {
+  width: 100%;
+  max-width: 480px;
+  min-height: var(--arx-vh, 100vh);
+  display: flex;
+  flex-direction: column;
+  padding: calc(16px + var(--arx-safe-top)) 22px calc(14px + var(--arx-safe-bottom));
+}
+
+.arx-preview__close {
+  align-self: flex-start;
+}
+
+.arx-preview__head {
+  margin-top: 28px;
+}
+
+.arx-eyebrow {
+  font-size: 12.5px;
+  color: var(--arx-ink-2);
+  margin: 0;
+}
+
+.arx-title {
+  font-size: 21px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  margin: 10px 0 8px;
+}
+
+.arx-meta {
+  font-size: 12.5px;
+  color: var(--arx-ink-2);
+  margin: 0;
+}
+
+.arx-preview__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 300px;
+  margin: 8px -22px 0;
+}
+
+.arx-preview__stage model-viewer {
+  width: 100%;
+  height: 100%;
+  min-height: 300px;
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  --poster-color: transparent;
+  touch-action: none;
+}
+
+.arx-preview__ground {
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  bottom: 14%;
+  height: 16%;
+  border: 1px solid var(--arx-line);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.04), transparent);
+  pointer-events: none;
+}
+
+.arx-preview__status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--arx-ink-2);
+  text-align: center;
+  padding: 0 24px;
+  pointer-events: none;
+}
+
+.arx-hint {
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--arx-ink-2);
+  margin: 4px 0 18px;
+}
+
+.arx-variants {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.arx-variants__label {
+  font-size: 12.5px;
+  color: var(--arx-ink-2);
+}
+
+.arx-variants__row {
+  display: flex;
+  gap: 12px;
+}
+
+.arx-swatch {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 3px;
+  display: grid;
+  place-items: center;
+  transition: border-color 0.15s ease;
+}
+
+.arx-swatch[aria-checked='true'] {
+  border-color: var(--arx-ink);
+  border-width: 1.5px;
+}
+
+.arx-swatch__fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+.arx-cta {
+  width: 100%;
+  height: 50px;
+  border-radius: var(--arx-radius);
+  border: 0;
+  background: var(--arx-ink);
+  color: #fff !important;
+  font-size: 15px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+
+.arx-cta:active {
+  transform: scale(0.985);
+}
+
+.arx-cta:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.arx-cta--light {
+  background: #fff;
+  color: var(--arx-ink) !important;
+}
+
+.arx-link {
+  border: 0;
+  background: none;
+  font-size: 14.5px;
+  font-weight: 500;
+  padding: 10px;
+}
+
+.arx-footer {
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--arx-ink-2);
+  margin-top: 14px;
+}
+
+.arx-note {
+  font-size: 12px;
+  color: var(--arx-ink-2);
+  text-align: center;
+  margin: -10px 0 14px;
+}
+
+/* ── Round icon buttons ─────────────────────────────────────────────────── */
+
+.arx-iconbtn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  color: var(--arx-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  flex: none;
+}
+
+.arx-iconbtn--glass {
+  background: var(--arx-glass);
+  color: #fff;
+  box-shadow: none;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* ── AR screen shell (dark, full-screen) ──────────────────────────────── */
+
+.arx-ar {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #191816;
+  color: #fff;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 50;
+}
+
+/* The WebXR overlay inside <model-viewer> — only shown while presenting. */
+.arx-xr-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: #fff;
+}
+
+model-viewer:not([ar-status='session-started']):not([ar-status='object-placed']) .arx-xr-overlay,
+model-viewer:not([ar-status='session-started']):not([ar-status='object-placed']) .arx-xr-exit {
+  display: none;
+}
+
+.arx-xr-root[hidden] {
+  display: none !important;
+}
+
+.arx-xr-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  color: #fff;
+}
+
+.arx-ar__camera {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.arx-ar__backdrop {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(120% 70% at 50% 15%, #4a463f 0%, #2a2724 60%, #1c1a18 100%);
+}
+
+.arx-ar__scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.35), transparent 18%, transparent 62%, rgba(0, 0, 0, 0.45));
+}
+
+.arx-topbar {
+  position: absolute;
+  top: calc(12px + var(--arx-safe-top));
+  left: 16px;
+  right: 16px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.arx-topbar > .arx-iconbtn,
+.arx-xr-exit {
+  position: absolute;
+  left: 0;
+  pointer-events: auto;
+}
+
+.arx-xr-exit {
+  top: calc(14px + var(--arx-safe-top));
+  left: 16px;
+  z-index: 6;
+}
+
+.arx-badge {
+  font-size: 11px;
+  padding: 5px 10px;
+  border-radius: var(--arx-radius);
+  background: var(--arx-glass);
+  border: 1px solid var(--arx-glass-line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.arx-top-status {
+  position: absolute;
+  top: calc(66px + var(--arx-safe-top));
+  left: 16px;
+  right: 16px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.arx-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0 16px calc(10px + var(--arx-safe-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.arx-bottom > * {
+  pointer-events: auto;
+}
+
+.arx-powered {
+  font-size: 10.5px;
+  padding: 4px 12px;
+  border-radius: var(--arx-radius);
+  background: rgba(0, 0, 0, 0.32);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* Instruction card ("Move your phone slowly across the floor") */
+.arx-instruction {
+  width: min(100%, 340px);
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--arx-glass);
+  border: 1px solid var(--arx-glass-line);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  text-align: center;
+  animation: arx-rise 0.25s ease both;
+}
+
+.arx-instruction--left {
+  text-align: left;
+}
+
+.arx-instruction__title {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  margin: 0;
+}
+
+.arx-instruction__sub {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.82);
+  margin: 8px 0 0;
+  line-height: 1.4;
+}
+
+/* Status pill ("Finding the floor", "True size · ...") */
+.arx-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  max-width: 100%;
+  padding: 8px 18px;
+  border-radius: var(--arx-radius);
+  background: var(--arx-glass);
+  border: 1px solid var(--arx-glass-line);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-size: 12.5px;
+  color: #fff;
+  animation: arx-rise 0.25s ease both;
+}
+
+.arx-pill--wide {
+  width: min(100%, 300px);
+}
+
+.arx-pill--light {
+  background: #fff;
+  color: var(--arx-ink);
+  border-color: transparent;
+}
+
+.arx-pill--ok {
+  background: #fff;
+  color: var(--arx-ok-ink);
+  border-color: transparent;
+}
+
+.arx-pill--bad {
+  background: #fff;
+  color: var(--arx-bad);
+  border-color: transparent;
+}
+
+.arx-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.arx-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: arx-blink 1.2s infinite ease-in-out;
+}
+
+.arx-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.arx-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* Bottom control group: Size/Door · swatch · Add */
+.arx-controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  width: min(100%, 300px);
+}
+
+.arx-ctl {
+  border: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #fff !important;
+  padding: 4px;
+  justify-self: center;
+}
+
+.arx-ctl__ic {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--arx-glass);
+  border: 1px solid var(--arx-glass-line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.arx-ctl[aria-pressed='true'] .arx-ctl__ic {
+  background: #fff;
+  color: var(--arx-ink);
+}
+
+.arx-ctl:disabled {
+  opacity: 0.45;
+}
+
+.arx-shutter {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 3px solid #fff;
+  padding: 4px;
+  background: transparent;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+
+.arx-shutter__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  transition: background 0.2s ease;
+}
+
+/* Bottom sheet (fit result) */
+.arx-sheet {
+  width: calc(100% + 32px);
+  margin: 0 -16px calc(-10px - var(--arx-safe-bottom));
+  background: #fff;
+  color: var(--arx-ink);
+  border-radius: 22px 22px 0 0;
+  padding: 10px 22px calc(12px + var(--arx-safe-bottom));
+  animation: arx-sheet 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  max-height: calc(var(--arx-vh, 100vh) * 0.72);
+  overflow-y: auto;
+}
+
+.arx-sheet__grab {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--arx-line);
+  margin: 0 auto 16px;
+}
+
+.arx-sheet__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.arx-sheet__title {
+  font-size: 19px;
+  font-weight: 500;
+  margin: 0;
+  line-height: 1.25;
+}
+
+.arx-sheet__body {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--arx-ink-2);
+  margin: 12px 0 0;
+}
+
+.arx-sheet__facts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.arx-sheet__facts li {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--arx-paper);
+  color: var(--arx-ink-2);
+}
+
+.arx-sheet__facts b {
+  color: var(--arx-ink);
+  font-weight: 500;
+}
+
+.arx-sheet__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin-top: 22px;
+}
+
+.arx-sheet .arx-footer {
+  margin-top: 2px;
+}
+
+.arx-tone-ok {
+  color: var(--arx-ok);
+}
+
+.arx-tone-bad {
+  color: var(--arx-bad);
+}
+
+.arx-tone-warn {
+  color: var(--arx-warn);
+}
+
+/* Neutral "measure to be sure" card */
+.arx-card {
+  width: 100%;
+  max-width: 380px;
+  background: #fff;
+  color: var(--arx-ink);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  animation: arx-rise 0.25s ease both;
+}
+
+.arx-card__title {
+  font-size: 15px;
+  font-weight: 500;
+  margin: 0;
+  line-height: 1.35;
+}
+
+.arx-card__body {
+  font-size: 12.5px;
+  color: var(--arx-ink-2);
+  margin: 6px 0 0;
+  line-height: 1.45;
+}
+
+.arx-row-links {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+}
+
+.arx-row-links .arx-link {
+  color: #fff;
+  font-size: 13px;
+  padding: 6px 12px;
+  border-radius: var(--arx-radius);
+  background: rgba(0, 0, 0, 0.28);
+}
+
+/* Measurement labels (true size, clearances) */
+.arx-dim-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--arx-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+}
+
+.arx-dim-label--ok {
+  color: var(--arx-ok-ink);
+}
+
+.arx-dim-label--bad {
+  color: var(--arx-bad);
+}
+
+.arx-dim-label--glass {
+  background: var(--arx-glass-strong);
+  color: #fff;
+  border-radius: var(--arx-radius);
+  padding: 6px 14px;
+}
+
+/* model-viewer hotspots used as dimension anchors */
+.arx-hotspot {
+  display: block;
+  width: 0;
+  height: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  pointer-events: none;
+}
+
+.arx-hotspot > .arx-dim-label {
+  transform: translate(-50%, -50%);
+  position: absolute;
+}
+
+.arx-dim-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.arx-xr-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.arx-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.arx-crosshair::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+/* ── Furniture demo preview ────────────────────────────────────────────── */
+
+.arx-demo-stage {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.arx-demo-model {
+  position: absolute;
+  width: min(78vw, 420px);
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -82%);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.arx-demo-model.is-placed {
+  opacity: 1;
+}
+
+.arx-demo-model model-viewer {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  --poster-color: transparent;
+  pointer-events: none;
+}
+
+.arx-place-marker {
+  position: absolute;
+  left: 50%;
+  top: 62%;
+  width: 120px;
+  height: 80px;
+  margin: -40px 0 0 -60px;
+  border: 2px dashed rgba(255, 255, 255, 0.9);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.arx-place-marker::after {
+  content: '';
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+/* ── Manual / schematic fit check ─────────────────────────────────────── */
+
+.arx-fit-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: calc(72px + var(--arx-safe-top)) 16px calc(24px + var(--arx-safe-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  touch-action: pan-y;
+}
+
+.arx-schematic {
+  position: relative;
+  width: auto;
+  margin: 0;
+  flex: none;
+}
+
+.arx-schematic svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.arx-schematic__label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+.arx-form {
+  width: min(100%, 380px);
+  background: var(--arx-glass);
+  border: 1px solid var(--arx-glass-line);
+  border-radius: 18px;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.arx-form__title {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  font-weight: 500;
+  margin: 0;
+}
+
+.arx-form__sub {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.75);
+  margin: -6px 0 0;
+  line-height: 1.45;
+}
+
+.arx-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.arx-field__box {
+  display: flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--arx-glass-line);
+  border-radius: 10px;
+  padding: 0 10px;
+}
+
+.arx-field input {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 16px; /* ≥16px stops iOS zooming the page on focus */
+}
+
+.arx-field__unit {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.arx-form .arx-cta {
+  grid-column: 1 / -1;
+}
+
+.arx-chips {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.arx-chip {
+  font-size: 12px;
+  padding: 7px 11px;
+  border-radius: var(--arx-radius);
+  border: 1px solid var(--arx-glass-line);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff !important;
+}
+
+.arx-chip[aria-pressed='true'] {
+  background: #fff;
+  color: var(--arx-ink) !important;
+}
+
+/* ── Fallback screens ─────────────────────────────────────────────────── */
+
+.arx-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: calc(80px + var(--arx-safe-top)) 28px calc(28px + var(--arx-safe-bottom));
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.arx-fallback__icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.arx-fallback h2 {
+  font-size: 19px;
+  font-weight: 500;
+  margin: 4px 0 0;
+}
+
+.arx-fallback p {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.78);
+  margin: 0;
+  max-width: 320px;
+}
+
+.arx-fallback__qr {
+  background: #fff;
+  padding: 12px;
+  border-radius: 14px;
+  margin: 6px 0;
+}
+
+.arx .arx-fallback__warn {
+  font-size: 12px;
+  color: #f3c98b;
+  background: rgba(243, 201, 139, 0.1);
+  border: 1px solid rgba(243, 201, 139, 0.25);
+  border-radius: 10px;
+  padding: 8px 12px;
+}
+
+.arx-fallback__warn code {
+  font-size: 11.5px;
+}
+
+.arx-form .arx-fallback__qr {
+  justify-self: start;
+  margin: 0;
+  padding: 8px;
+}
+
+.arx-handoff {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+  line-height: 1.45;
+}
+
+.arx-fallback__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 300px);
+  margin-top: 8px;
+}
+
+.arx-fallback .arx-link {
+  color: #fff;
+}
+
+.arx-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: arx-spin 0.8s linear infinite;
+  opacity: 0.8;
+}
+
+/* ── Toast ─────────────────────────────────────────────────────────────── */
+
+.arx-toast {
+  position: fixed;
+  left: 50%;
+  top: calc(16px + var(--arx-safe-top));
+  transform: translateX(-50%);
+  z-index: 100;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: var(--arx-radius);
+  background: var(--arx-ink);
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+  animation: arx-rise 0.22s ease both;
+  pointer-events: none;
+  max-width: calc(100% - 32px);
+}
+
+@keyframes arx-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.arx-toast {
+  animation-name: arx-toast;
+}
+
+@keyframes arx-toast {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes arx-sheet {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes arx-blink {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@keyframes arx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arx *,
+  .arx *::before,
+  .arx *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
