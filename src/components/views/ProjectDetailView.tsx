@@ -20,6 +20,7 @@ import { formatLastWorked, getProjectLastWorked } from '../../utils/dateFormat';
 import { getOrRestoreLiveBlobUrl, isLiveBlobUrl } from '../../services/db/modelStorage';
 import { ModelItem } from '../../types';
 import { getDefaultProjectModelSrc } from '../../utils/modelFallback';
+import { ViewModeToggle, CollectionViewMode } from '../common/ViewModeToggle';
 
 interface ProjectDetailViewProps {
   projectId: string;
@@ -31,7 +32,7 @@ interface ProjectDetailViewProps {
   onNavigateHome?: () => void;
 }
 
-const ModelRowThumbnail: React.FC<{ model: ModelItem }> = ({ model }) => {
+export const ModelRowThumbnail: React.FC<{ model: ModelItem }> = ({ model }) => {
   const hasImportedModel = Boolean(model.src && model.src.trim() !== '');
   const [src, setSrc] = useState<string>(() => {
     if (!hasImportedModel) return '';
@@ -86,7 +87,14 @@ const ModelRowThumbnail: React.FC<{ model: ModelItem }> = ({ model }) => {
         flexShrink: 0,
       }}
     >
-      {finalSrc ? (
+      {finalSrc && (model.customImage || model.thumbnail) ? (
+        <img
+          src={model.customImage || model.thumbnail}
+          alt={model.name}
+          draggable={false}
+          style={{ width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
+        />
+      ) : finalSrc ? (
         <model-viewer
           src={finalSrc}
           camera-orbit="28deg 74deg 115%"
@@ -107,12 +115,12 @@ const ModelRowThumbnail: React.FC<{ model: ModelItem }> = ({ model }) => {
   );
 };
 
-const ModelRowActions: React.FC<{
+export const ModelRowActions: React.FC<{
   model: ModelItem;
   onOpen: () => void;
   onPreview: () => void;
 }> = ({ model, onOpen, onPreview }) => {
-  const { duplicateModel, archiveModel, deleteModelPermanently } = useStore();
+  const { duplicateModel, archiveModel, moveModelToBin } = useStore();
   const [menuOpen, setMenuOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
 
@@ -137,10 +145,10 @@ const ModelRowActions: React.FC<{
       run: () => archiveModel(model.id),
     },
     {
-      text: 'Delete permanently',
+      text: 'Move to Recycle bin',
       icon: <CloseIcon size={14} />,
       danger: true,
-      run: () => deleteModelPermanently(model.id),
+      run: () => moveModelToBin(model.id),
     },
   ];
 
@@ -199,7 +207,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
-  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [viewMode, setViewMode] = useState<CollectionViewMode>('grid');
 
   if (!project) {
     return (
@@ -287,62 +295,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </div>
         </div>
 
-        {/* View Mode Toggle: Grid view and Table view (Replaced rename & delete project buttons) */}
+        {/* View Mode Toggle: Grid view, Table view, and Detail view */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              background: 'var(--sunken)',
-              borderRadius: '6px',
-              padding: '2px',
-              border: '1px solid var(--line)',
-            }}
-          >
-            <button
-              type="button"
-              className={`btn btn-gh ${viewMode === 'grid' ? 'active' : ''}`}
-              style={{
-                height: '28px',
-                padding: '0 10px',
-                fontSize: '12px',
-                borderRadius: '4px',
-                background: viewMode === 'grid' ? 'var(--paper)' : 'transparent',
-                color: viewMode === 'grid' ? 'var(--ink)' : 'var(--ink-2)',
-                boxShadow: viewMode === 'grid' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                fontWeight: viewMode === 'grid' ? 600 : 400,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-              onClick={() => setViewMode('grid')}
-              title="Grid view"
-            >
-              <GridIcon size={13} />
-            </button>
-
-            <button
-              type="button"
-              className={`btn btn-gh ${viewMode === 'table' ? 'active' : ''}`}
-              style={{
-                height: '28px',
-                padding: '0 10px',
-                fontSize: '12px',
-                borderRadius: '4px',
-                background: viewMode === 'table' ? 'var(--paper)' : 'transparent',
-                color: viewMode === 'table' ? 'var(--ink)' : 'var(--ink-2)',
-                boxShadow: viewMode === 'table' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                fontWeight: viewMode === 'table' ? 600 : 400,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-              onClick={() => setViewMode('table')}
-              title="Table view"
-            >
-              <TableIcon size={13} />
-            </button>
-          </div>
+          <ViewModeToggle value={viewMode} onChange={setViewMode} />
 
           {/* Project Options Menu Button */}
           <button
@@ -383,6 +338,38 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 GLB or glTF
               </div>
             </button>
+          </div>
+        ) : viewMode === 'detail' ? (
+          <div className="detail-list">
+            {filteredModels.map((m) => (
+              <div
+                key={m.id}
+                className="detail-row"
+                onClick={() => onOpenModel(m.id)}
+              >
+                <div className="detail-row__thumb">
+                  <ModelRowThumbnail model={m} />
+                </div>
+                <div className="detail-row__body">
+                  <div className="detail-row__title">{m.name}</div>
+                  <div className="detail-row__meta">
+                    {getStatusChip(m.status)}
+                    <span className="mono">{(m.mb || 0).toFixed(1)} MB</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <ClockIcon size={12} />
+                      {formatLastWorked(m.updated)}
+                    </span>
+                  </div>
+                </div>
+                <div className="detail-row__actions" onClick={(e) => e.stopPropagation()}>
+                  <ModelRowActions
+                    model={m}
+                    onOpen={() => onOpenModel(m.id)}
+                    onPreview={() => onPreviewModel(m.id)}
+                  />
+                </div>
+              </div>
+            ))}
           </div>
         ) : (
           <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid var(--line)' }}>
@@ -506,9 +493,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       {/* Confirmation Modal for Project Deletion */}
       <ConfirmDeleteModal
         isOpen={isDeleteModalOpen}
-        title="Delete Project"
+        title="Delete project"
         itemName={project.name}
         itemType="project"
+        message={
+          <>
+            <strong style={{ color: 'var(--ink)' }}>"{project.name}"</strong> and its models will move to the Recycle bin
+            for 30 days. You can restore them from there until then.
+          </>
+        }
         onClose={() => setIsDeleteModalOpen(false)}
         onConfirm={handleDeleteConfirmed}
       />

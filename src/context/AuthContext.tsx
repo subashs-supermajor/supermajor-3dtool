@@ -165,6 +165,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setCurrentSession(null);
   };
 
+  // Idle timeout (System Settings → Session timeout): activity in any tab
+  // counts; after that many minutes without any, this session signs out.
+  useEffect(() => {
+    if (!currentSession) return;
+    const ACTIVITY_KEY = 'sm_last_activity_at';
+    const markActive = () => {
+      try {
+        localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
+      } catch { }
+    };
+    let lastMark = 0;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastMark > 30_000) {
+        lastMark = now;
+        markActive();
+      }
+    };
+    markActive();
+    const events = ['mousedown', 'keydown', 'touchstart', 'wheel'] as const;
+    events.forEach((e) => window.addEventListener(e, onActivity, { passive: true }));
+    const check = window.setInterval(() => {
+      const minutes = db.getSettings().authentication.sessionTimeoutMinutes;
+      if (!(minutes > 0)) return;
+      const last = Number(localStorage.getItem(ACTIVITY_KEY)) || Date.now();
+      if (Date.now() - last > minutes * 60_000) logout();
+    }, 60_000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, onActivity));
+      window.clearInterval(check);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSession?.id]);
+
   const permissions: RolePermissionsMap = currentUser
     ? db.getUserPermissions(currentUser.id)
     : {

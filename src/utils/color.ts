@@ -102,10 +102,22 @@ export function isHexDark(hex: string): boolean {
   return luma < 128;
 }
 
+/** Whether a CSS gradient is dark on average, judged from the hex colours it lists. */
+export function isGradientDark(gradient: string): boolean {
+  const stops = gradient.match(/#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b/g);
+  if (!stops || stops.length === 0) return false;
+  const luma =
+    stops.reduce((sum, hex) => {
+      const { r, g, b } = hexToRgb(hex);
+      return sum + 0.299 * r + 0.587 * g + 0.114 * b;
+    }, 0) / stops.length;
+  return luma < 128;
+}
+
 // Common color dictionary for resolving friendly color names
 const COLOR_PALETTE: { name: string; hex: string; r: number; g: number; b: number }[] = [
   { name: 'White', hex: '#FFFFFF', r: 255, g: 255, b: 255 },
-  { name: 'Soft Gray', hex: '#F1F0EE', r: 241, g: 240, b: 238 },
+  // { name: 'Soft Gray', hex: '#F1F0EE', r: 241, g: 240, b: 238 },
   { name: 'Light Gray', hex: '#EDEDED', r: 237, g: 237, b: 237 },
   { name: 'Silver', hex: '#D6D6D6', r: 214, g: 214, b: 214 },
   { name: 'Cool Gray', hex: '#B4B4B4', r: 180, g: 180, b: 180 },

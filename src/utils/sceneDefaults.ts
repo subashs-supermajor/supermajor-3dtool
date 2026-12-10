@@ -4,8 +4,14 @@
  */
 import type { SceneSettings } from '../types';
 
-/** Backgrounds never changed from the project default (#f4f3ef, or the older #EDEDED). */
-export const isDefaultSceneBg = (bg?: string) => !bg || ['#F4F3EF', '#EDEDED'].includes(bg.toUpperCase());
+/**
+ * Backgrounds never changed from the project default (#f4f3ef, or the older
+ * #EDEDED). A colour picked in the Background panel is saved with
+ * bgType 'solid' and is never the default, even when it is one of those
+ * colours (#EDEDED is also one of the panel's swatches).
+ */
+export const isDefaultSceneBg = (bg?: string, bgType?: string) =>
+  bgType !== 'solid' && (!bg || ['#F4F3EF', '#EDEDED'].includes(bg.toUpperCase()));
 
 /** The previous default environment ("Studio soft") with its standard exposure and shadow. */
 export const isOldDefaultLook = (sc?: Partial<SceneSettings>) =>
@@ -18,3 +24,16 @@ export const isOldDefaultLook = (sc?: Partial<SceneSettings>) =>
 
 /** White studio backdrop: white, falling off softly toward the edges. */
 export const STUDIO_BACKDROP = 'radial-gradient(130% 100% at 50% 38%, #ffffff 0%, #ffffff 52%, #f3f3f3 82%, #ebebeb 100%)';
+
+/**
+ * Exposure. The model renders at DEFAULT_EXPOSURE (2.00), but the panels show
+ * exposure divided by EXPOSURE_DISPLAY_SCALE, so the default reads as 1.00.
+ * Saved projects and published pages keep the real value.
+ */
+export const DEFAULT_EXPOSURE = 2;
+export const EXPOSURE_DISPLAY_SCALE = 2;
+/** Real exposure -> the number shown in the panels. */
+export const toDisplayExposure = (exposure?: number) =>
+  (typeof exposure === 'number' && !Number.isNaN(exposure) ? exposure : DEFAULT_EXPOSURE) / EXPOSURE_DISPLAY_SCALE;
+/** Number chosen in the panels -> real exposure. */
+export const fromDisplayExposure = (shown: number) => shown * EXPOSURE_DISPLAY_SCALE;

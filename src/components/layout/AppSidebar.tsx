@@ -15,6 +15,7 @@ import {
   HelpCircleIcon,
   PlusIcon,
 } from '../icons';
+import { usersInScope } from '../../services/api/workspaceScope';
 import { db } from '../../services/db/database';
 import { Menu } from '../common/Menu';
 import { NewProjectModal } from '../modals/NewProjectModal';
@@ -27,7 +28,7 @@ interface AppSidebarProps {
 
 export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onToggle }) => {
   const navigate = useNavigate();
-  const { role, currentUser } = useAuth();
+  const { role, currentUser, hasPermission } = useAuth();
   const { org, projects, archived, teamMembers, showToast, createProject } = useStore();
   const [helpOpen, setHelpOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -41,8 +42,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
     ? `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || currentUser.username || currentUser.email?.split('@')[0] || 'User'
     : 'User';
 
-  const totalUsers = db.getUsers().length;
-  const totalAuditLogs = db.getAuditLogs().length;
+  const scopedUsers = currentUser ? usersInScope(currentUser) : [];
+  const totalUsers = scopedUsers.length;
+  const scopedUserIds = new Set(scopedUsers.map((u) => u.id));
+  const totalAuditLogs =
+    role === 'SUPER_ADMIN'
+      ? db.getAuditLogs().length
+      : db.getAuditLogs().filter((l) => l.userId && scopedUserIds.has(l.userId)).length;
 
   const totalModels = projects ? projects.reduce((acc, p) => acc + (p.models ? p.models.length : 0), 0) : 0;
   const storagePct = org ? Math.min(100, (org.storage.u / org.storage.t) * 100) : 25;
@@ -74,9 +80,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
             }}
           >
             {collapsed ? (
-              <span className="brand-mark">SM</span>
+              <img
+                src="/fav-icon.webp"
+                alt="SuperMajor"
+                style={{ width: '28px', height: '28px', borderRadius: '7px', display: 'block' }}
+              />
             ) : (
-              <span className="brand-name">Super Major</span>
+              <img
+                src="/Super Major White.webp"
+                alt="SuperMajor"
+                style={{ height: '20px', width: 'auto', display: 'block' }}
+              />
             )}
           </Link>
           <div style={{ height: '6px' }} />
@@ -441,6 +455,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
               <span>Dashboard</span>
             </NavLink>
 
+            {hasPermission('users', 'view') && (
             <NavLink
               to="/admin/users"
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
@@ -449,7 +464,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
               <UsersIcon size={15} />
               <span>Assigned Users</span>
             </NavLink>
+            )}
 
+            {hasPermission('projects', 'view') && (
             <NavLink
               to="/admin/projects"
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
@@ -458,7 +475,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
               <FolderIcon size={15} />
               <span>Workspace Projects</span>
             </NavLink>
+            )}
 
+            {hasPermission('reports', 'view') && (
             <NavLink
               to="/admin/audit-logs"
               className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
@@ -468,15 +487,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
               <span>Audit Logs</span>
               <span className="badge-count">{totalAuditLogs}</span>
             </NavLink>
+            )}
 
-            <NavLink
-              to="/settings?tab=specs"
-              className={() => `sidebar-link ${location.pathname === '/settings' && location.search.includes('tab=specs') ? 'active' : ''}`}
-              title="Workspace Settings"
-            >
-              <SettingsIcon size={15} />
-              <span>Workspace Settings</span>
-            </NavLink>
 
             <NavLink
               to="/projects"
@@ -498,7 +510,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
 
             <NavLink
               to="/settings"
-              className={() => `sidebar-link ${location.pathname === '/settings' && !location.search.includes('tab=specs') ? 'active' : ''}`}
+              className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`}
               title="Settings"
             >
               <SettingsIcon size={15} />

@@ -54,7 +54,11 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
       {/* Top Header */}
       <header className="auth-top-header">
         <Link to="/" className="auth-logo-link">
-          <span className="brand-name brand-name--light">Super Major</span>
+          <img
+            src="/Super Major White.webp"
+            alt="SuperMajor"
+            style={{ height: '24px', width: 'auto', display: 'block' }}
+          />
         </Link>
         <div className="auth-meta-track">
           <span>3D</span>

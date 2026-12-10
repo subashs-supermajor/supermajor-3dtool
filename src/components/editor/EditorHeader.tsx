@@ -8,7 +8,6 @@ import {
   RedoIcon,
   EyeIcon,
   ShareIcon,
-  LogOutIcon,
   BoxIcon,
   SunIcon,
   PointLightIcon,
@@ -24,7 +23,9 @@ import {
   HistoryIcon,
 } from '../icons';
 import { Menu } from '../common/Menu';
+import { UserBadge } from '../common/UserBadge';
 import { SharePopover } from './SharePopover';
+import { configFingerprint } from '../../utils/versionSnapshot';
 import { useStore } from '../../state/store';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -32,6 +33,7 @@ import {
   publishProjectLocally,
   createPublishedSnapshot,
   retryPublishToS3,
+  republishProjectMetadata,
   PublishError,
   nextVersion,
   resolveBinary,
@@ -41,7 +43,8 @@ import { EditorMainMenu, ExportRequest } from './EditorMainMenu';
 import { setAutosaveEnabled, useAutosaveEnabled } from '../../utils/autosavePreference';
 import { ModelViewerCard } from '../common/ModelViewerCard';
 import { syncActiveVariantToConfig } from '../../utils/variantIsolation';
-import { Boxes, ChevronDown, Layers3 } from 'lucide-react';
+import { Boxes, Layers3 } from 'lucide-react';
+import { getPublicPath } from '../../utils/slugify';
 
 interface EditorHeaderProps {
   model: ModelItem;
@@ -87,8 +90,8 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
   onSelectTarget,
   onUpdateConfig,
 }) => {
-  const { duplicateModel, archiveModel, archiveProject, restoreProject, projects: storeProjects, archived: archivedModels, publishProject, updateProjectPublishStatus, setProjectShareToWeb, setProjectPrivateRestrict, updateModel, showToast } = useStore();
-  const { currentUser, logout } = useAuth();
+  const { duplicateModel, archiveModel, archiveProject, restoreProject, projects: storeProjects, archived: archivedModels, publishProject, updateProjectPublishStatus, setProjectShareToWeb, setProjectPrivateRestrict, setProjectViewerModes, updateModel, showToast } = useStore();
+  const { currentUser } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [nameMenuOpen, setNameMenuOpen] = useState(false);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
@@ -96,6 +99,9 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
   const shareBtnRef = useRef<HTMLButtonElement>(null);
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishBtnState, setPublishBtnState] = useState<'idle' | 'publishing' | 'updating' | 'updated_success'>('idle');
+  // What was last published from this editor, so Update all changes can skip a no-op.
+  const lastPublishedKeyRef = useRef<string>('');
+  const publishingRef = useRef(false);
   const latestPublishRevisionRef = useRef<number>(
     project.publishedRevision || (parseInt(project.publishedVersion || '0', 10) || 0)
   );
@@ -127,21 +133,66 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
     return Boolean(project.shareToWeb);
   });
 
+  // Re-read on every project switch: a project that never turned sharing on has
+  // no value, and must not inherit the toggle from the project shown before it.
   useEffect(() => {
-    if (project.shareToWeb !== undefined) {
-      setIsShareToWeb(project.shareToWeb);
-    }
-  }, [project.shareToWeb]);
+    setIsShareToWeb(Boolean(project.shareToWeb));
+  }, [project.id, project.shareToWeb]);
 
   const [isPrivateRestrictOn, setIsPrivateRestrictOn] = useState<boolean>(() => {
     return Boolean(project.isPrivateRestrictOn);
   });
 
   useEffect(() => {
-    if (project.isPrivateRestrictOn !== undefined) {
-      setIsPrivateRestrictOn(Boolean(project.isPrivateRestrictOn));
+    setIsPrivateRestrictOn(Boolean(project.isPrivateRestrictOn));
+  }, [project.id, project.isPrivateRestrictOn]);
+
+  // Which entries show on the published page. Any left unset count as on, so
+  // a project that never touched this looks exactly as it always has.
+  const readViewerModes = (p: typeof project) => ({
+    viewer3d: p.viewerModes?.viewer3d !== false,
+    arView: p.viewerModes?.arView !== false,
+    virtualTryOn: p.viewerModes?.virtualTryOn !== false,
+  });
+  const [viewerModes, setViewerModesState] = useState(() => readViewerModes(project));
+  useEffect(() => {
+    setViewerModesState(readViewerModes(project));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, project.viewerModes]);
+
+  const VIEWER_MODE_LABELS: Record<'viewer3d' | 'arView' | 'virtualTryOn', string> = {
+    viewer3d: '3D Viewer',
+    arView: 'AR View',
+    virtualTryOn: 'Virtual Try On',
+  };
+
+  const handleToggleViewerMode = async (key: 'viewer3d' | 'arView' | 'virtualTryOn', enabled: boolean) => {
+    const next = { ...viewerModes, [key]: enabled };
+    // Virtual Try On is hidden for now, so only these two count.
+    if (!next.viewer3d && !next.arView) {
+      showToast('At least one of 3D Viewer or AR View must stay on.');
+      return;
     }
-  }, [project.isPrivateRestrictOn]);
+    setViewerModesState(next);
+    setProjectViewerModes(project.id, next);
+    // Already-live projects get this change straight away; otherwise it only
+    // takes effect the next time the project is published. This is just a
+    // display switch — nothing about the 3D files changes — so it patches the
+    // already-published project directly instead of running a full publish,
+    // which would needlessly re-bake and re-upload every model and variant.
+    if (isShareToWeb || isProjectPublished) {
+      const patched = await republishProjectMetadata(project.id, { viewerModes: next }, currentUser || undefined).catch(
+        (err) => {
+          console.error('[EditorHeader] Could not save viewer settings:', err);
+          return null;
+        }
+      );
+      // Nothing published yet to patch (shouldn't happen here, but a normal
+      // publish is the correct fallback if it does).
+      if (!patched) await handlePublish(false, { viewerModes: next });
+    }
+    showToast(`${VIEWER_MODE_LABELS[key]} ${enabled ? 'enabled' : 'disabled'}`);
+  };
 
   const isProjectPublished = Boolean(
     project.status === 'published' || project.published === true || project.publishedVersion
@@ -150,19 +201,6 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
   const handleTargetClick = (target: SelectionTarget) => {
     onSelectTarget(target);
   };
-
-  // Account badge (initials) with its Logout menu
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const userBtnRef = useRef<HTMLButtonElement>(null);
-  const userDisplayName =
-    [currentUser?.firstName, currentUser?.lastName].filter(Boolean).join(' ').trim() ||
-    currentUser?.username ||
-    currentUser?.email ||
-    'Account';
-  const userInitials = (
-    (currentUser?.firstName?.[0] || '') + (currentUser?.lastName?.[0] || '') ||
-    (currentUser?.username || currentUser?.email || '?').slice(0, 2)
-  ).toUpperCase();
 
   // Main menu (hamburger button)
   // The project is archived when it has left the project list for the archive.
@@ -204,7 +242,7 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
       point: 'Point Light',
       spot: 'Spot Light',
       directional: 'Directional Light',
-      rectangle: 'Rectangle Light',
+      rectangle: 'Area Light',
     };
     const count = (config?.lights || []).filter((l) => l.type === type).length + 1;
     const newId = `${type}_${Date.now()}`;
@@ -254,15 +292,17 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
     { text: 'Archive', danger: true, run: () => archiveModel(model.id) },
   ];
 
+  // Links name the model being edited once it has been published; until then
+  // the project link opens the project's default model.
   const cleanPublicPath = project.ownerUsername && project.projectSlug
-    ? `/${project.ownerUsername}/${project.projectSlug}`
+    ? getPublicPath(project.ownerUsername, project.projectSlug, model.publicSlug)
     : (project.publicUrl?.startsWith('/') ? project.publicUrl : `/e/${project.id}`);
 
   // When hosted, ensure we always use the current hosted origin (window.location.origin)
   const cleanPublicUrl = (() => {
     const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
     if (project.ownerUsername && project.projectSlug) {
-      return `${origin}/${project.ownerUsername}/${project.projectSlug}`;
+      return `${origin}${cleanPublicPath}`;
     }
     if (project.publicUrl?.startsWith('http://') || project.publicUrl?.startsWith('https://')) {
       try {
@@ -297,9 +337,36 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
     }
   };
 
-  const handlePublish = async (openNewTab: boolean = false) => {
+  const handlePublish = async (
+    openNewTab: boolean = false,
+    overrides: Partial<ProjectItem> = {},
+    opts: { skipIfUnchanged?: boolean } = {}
+  ): Promise<boolean> => {
     const isUpdate = isProjectPublished;
+    // One publish at a time: a second click while one runs does nothing.
+    if (publishingRef.current || isPublishing) return false;
 
+    // Nothing changed since the last publish from this editor: answer instantly.
+    const publishKey = (() => {
+      try {
+        return [
+          configFingerprint(config),
+          JSON.stringify(viewerModes),
+          project.name,
+          (project.models || []).map((m) => `${m.id}:${m.src ? 1 : 0}:${m.mb}:${m.name}`).join('|'),
+        ].join('~');
+      } catch {
+        return '';
+      }
+    })();
+    if (opts.skipIfUnchanged && isUpdate && publishKey && publishKey === lastPublishedKeyRef.current) {
+      setPublishBtnState('updated_success');
+      setTimeout(() => setPublishBtnState('idle'), 1500);
+      showToast('Already up to date. Nothing new to publish');
+      return true;
+    }
+
+    publishingRef.current = true;
     setIsPublishing(true);
     setPublishBtnState(isUpdate ? 'updating' : 'publishing');
 
@@ -316,6 +383,8 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
       ...project,
       shareToWeb: true,
       isPrivateRestrictOn: isPrivateRestrictOn,
+      viewerModes,
+      ...overrides,
       models: (project.models || [])
         .filter((m) => m.id === model.id || (m.src && m.src.trim() !== '') || m.mb > 0)
         .map((m) =>
@@ -330,9 +399,10 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
     } catch (snapErr: any) {
       console.error('[EditorHeader] Failed to create snapshot:', snapErr);
       showToast(snapErr?.message || 'Publishing failed. Check model assets.');
+      publishingRef.current = false;
       setIsPublishing(false);
       setPublishBtnState('idle');
-      return;
+      return false;
     }
 
     const rev = snapshot.payload.revision || 1;
@@ -372,7 +442,11 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
 
       if (openNewTab) {
         const canonicalPath = snapshot.payload.ownerUsername && snapshot.payload.projectSlug
-          ? `/${snapshot.payload.ownerUsername}/${snapshot.payload.projectSlug}`
+          ? getPublicPath(
+              snapshot.payload.ownerUsername,
+              snapshot.payload.projectSlug,
+              snapshot.payload.models.find((m) => m.id === model.id)?.slug
+            )
           : `/e/${project.id}`;
         window.open(canonicalPath, '_blank');
       }
@@ -381,14 +455,17 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
       setTimeout(() => {
         setPublishBtnState('idle');
       }, 2500);
+      lastPublishedKeyRef.current = publishKey;
+      publishingRef.current = false;
       setIsPublishing(false);
       showToast(isUpdate ? 'All changes updated on this link' : '✓ Project is now live and shareable.');
     } catch (localErr: any) {
       console.error('[EditorHeader] Local publication failed:', localErr);
       showToast('Publishing failed. The project could not be saved locally.');
+      publishingRef.current = false;
       setIsPublishing(false);
       setPublishBtnState('idle');
-      return;
+      return false;
     }
 
     // 3. Phase 2 — Background S3 publication (non-blocking)
@@ -406,15 +483,35 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
       .catch((s3Err: any) => {
         console.error('[EditorHeader] Background S3 publication failed:', s3Err);
         updateProjectPublishStatus(project.id, 'failed');
+        // The local copy is saved but the web upload failed: say so, otherwise
+        // the link would keep serving the old content with no hint.
+        lastPublishedKeyRef.current = '';
+        showToast(`Upload to the web failed. ${s3Err?.message || 'Press Update all changes to retry.'}`);
       });
+    return true;
   };
 
   const handleToggleShareToWeb = async (enabled: boolean) => {
+    if (isPublishing || publishingRef.current) return;
     setIsShareToWeb(enabled);
     setProjectShareToWeb(project.id, enabled);
     if (enabled) {
-      await handlePublish(false);
+      const ok = await handlePublish(false);
+      if (!ok) {
+        // Publishing failed: nothing is live, so switch it back off.
+        setIsShareToWeb(false);
+        setProjectShareToWeb(project.id, false);
+      }
     } else {
+      if (isProjectPublished) {
+        void republishProjectMetadata(
+          project.id,
+          { shareToWeb: false },
+          currentUser || undefined
+        ).catch((err) => {
+          console.error('[EditorHeader] Could not sync Share to Web off:', err);
+        });
+      }
       showToast('Share to Web disabled');
     }
   };
@@ -422,9 +519,22 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
   const handleTogglePrivateRestrict = async (enabled: boolean) => {
     setIsPrivateRestrictOn(enabled);
     setProjectPrivateRestrict(project.id, enabled);
-    // If the project has public sharing on or is published, update the published snapshot so viewers see the restriction
+    // If the project has public sharing on or is published, update the published
+    // snapshot so viewers see the restriction. Like the viewer-mode switches,
+    // this only changes who can open the link — nothing about the 3D content —
+    // so it patches the already-published project directly rather than running
+    // a full publish. `enabled` is passed explicitly so this can never apply a
+    // stale pre-toggle value.
     if (isShareToWeb || isProjectPublished) {
-      await handlePublish(false);
+      const patched = await republishProjectMetadata(
+        project.id,
+        { isPrivateRestrictOn: enabled },
+        currentUser || undefined
+      ).catch((err) => {
+        console.error('[EditorHeader] Could not save the private-link setting:', err);
+        return null;
+      });
+      if (!patched) await handlePublish(false, { isPrivateRestrictOn: enabled });
     }
     showToast(
       enabled
@@ -434,7 +544,7 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
   };
 
   const handleUpdateAllChanges = async () => {
-    await handlePublish(false);
+    await handlePublish(false, {}, { skipIfUnchanged: true });
   };
 
   const renderValidationChip = () => {
@@ -470,18 +580,15 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
           aria-haspopup="menu"
           aria-expanded={mainMenuOpen}
           onClick={() => setMainMenuOpen((open) => !open)}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            setShowIconsBar((prev) => !prev);
-          }}
           title="Menu"
           style={{
             background: "#C05621",
             color: "#FFFFFF",
             border: "none",
             borderRadius: "0px",
-            width: "36px",
-            height: "36px",
+            width: "38px",
+            height: "100%",
+            alignSelf: "stretch",
             padding: "0",
             display: "flex",
             alignItems: "center",
@@ -489,7 +596,7 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
             cursor: "pointer",
           }}
         >
-          <MenuIcon size={20} strokeWidth={1.8} />
+          <MenuIcon size={18} strokeWidth={1.8} />
         </button>
 
         {showIconsBar && (
@@ -689,13 +796,14 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
           ref={nameBtnRef}
           className="namebtn"
           onClick={() => setNameMenuOpen(true)}
-          title="Model actions & rename"
+          title={`${model.name} — actions & rename`}
+          aria-label={`Model ${model.name}. Actions and rename`}
         >
-          <span>{model.name}</span>
+          <span className="namebtn__model">{model.name}</span>
           <ChevronDownIcon size={11} />
         </button>
 
-        <span
+        {/* <span
           className={`chip ${isProjectPublished && project.publishStatus !== 'failed' ? 'live' : ''}`}
           style={
             project.publishStatus === 'failed'
@@ -711,7 +819,7 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
               : isProjectPublished
                 ? (model.status === 'draft' ? 'Draft' : 'Live')
                 : 'Draft'}
-        </span>
+        </span> */}
 
         {project.publishStatus === 'failed' && (
           <button
@@ -755,23 +863,7 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
         >
           <RedoIcon size={13} />
         </button>
-        <button
-          ref={userBtnRef}
-          type="button"
-          className={`hdr-user ${userMenuOpen ? 'active' : ''}`}
-          onClick={() => setUserMenuOpen((open) => !open)}
-          aria-haspopup="menu"
-          aria-expanded={userMenuOpen}
-          aria-label={`Account: ${userDisplayName}`}
-          title={userDisplayName}
-        >
-          {currentUser?.avatar ? (
-            <img className="hdr-user__avatar" src={currentUser.avatar} alt="" />
-          ) : (
-            <span className="hdr-user__avatar" aria-hidden="true">{userInitials}</span>
-          )}
-          <ChevronDown size={12} aria-hidden="true" />
-        </button>
+        <UserBadge />
         <button
           className={`btn btn-sec ${isPreviewMode ? 'active' : ''}`}
           onClick={isPreviewMode ? (onExitPreview || onPreview) : onPreview}
@@ -788,29 +880,6 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
           <span>Share</span>
         </button>
       </div>
-
-      <Menu
-        isOpen={userMenuOpen}
-        anchorEl={userBtnRef.current}
-        align="right"
-        onClose={() => setUserMenuOpen(false)}
-        items={[
-          { label: userDisplayName },
-          { sep: true },
-          {
-            text: 'Logout',
-            icon: <LogOutIcon size={12} />,
-            danger: true,
-            run: async () => {
-              sessionStorage.removeItem('sm_selected_project_id');
-              sessionStorage.removeItem('sm_active_model_id');
-              await logout();
-              showToast('Logged out successfully');
-              window.location.assign('/login');
-            },
-          },
-        ]}
-      />
 
       <EditorMainMenu
         isOpen={mainMenuOpen}
@@ -831,9 +900,20 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
           },
         ]}
         settingsActions={[
+          { text: 'Auto Save', checked: autosaveEnabled, run: () => setAutosaveEnabled(!autosaveEnabled) },
+          {
+            text: 'X-ray mode',
+            checked: !!config?.scene.xray,
+            run: () => onUpdateConfig?.((c) => ({ ...c, scene: { ...c.scene, xray: !c.scene.xray } })),
+          },
+          {
+            text: 'Grid',
+            checked: config?.scene.ground !== false,
+            run: () => onUpdateConfig?.((c) => ({ ...c, scene: { ...c.scene, ground: !c.scene.ground } })),
+          },
+          { text: 'Import units', hasSubmenu: true, submenuKey: 'importUnits' },
           { text: 'Scene settings', disabled: isPreviewMode, run: () => handleTargetClick({ t: 'scene' }) },
           { text: showIconsBar ? 'Hide toolbar' : 'Show toolbar', run: () => setShowIconsBar((v) => !v) },
-          { text: 'Autosave', checked: autosaveEnabled, run: () => setAutosaveEnabled(!autosaveEnabled) },
           ...(onOpenCategory ? [{ text: 'Category', run: () => onOpenCategory() }] : []),
         ]}
         onImport={() => fileInputRef.current?.click()}
@@ -862,6 +942,8 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
         onUpdateAllChanges={handleUpdateAllChanges}
         isShareToWeb={isShareToWeb}
         isPrivateRestrictOn={isPrivateRestrictOn}
+        viewerModes={viewerModes}
+        onToggleViewerMode={handleToggleViewerMode}
       />
       <input
         ref={fileInputRef}

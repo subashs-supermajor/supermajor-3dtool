@@ -66,9 +66,13 @@ app.get('/api/health', async (_req, res) => {
 });
 
 // --- Workspace Settings (DynamoDB backed) --------------------------------
+// Workspace ids are account ids (or emails); anything else is refused.
+const WORKSPACE_ID_RE = /^[A-Za-z0-9_.@+-]{1,128}$/;
+
 app.get('/api/workspace-settings', async (req, res) => {
   try {
-    const workspaceId = req.query.workspaceId || 'default';
+    const workspaceId = String(req.query.workspaceId || 'default');
+    if (!WORKSPACE_ID_RE.test(workspaceId)) return res.status(400).json({ error: 'Invalid workspace id.' });
     const settings = await getWorkspaceSettings(workspaceId);
     res.json(settings);
   } catch (err) {
@@ -77,10 +81,42 @@ app.get('/api/workspace-settings', async (req, res) => {
   }
 });
 
+// The 3D Spec Rules (triangle budgets, max file size) every account uses. Kept in
+// the files bucket so every account on every device reads the same copy.
+const PLATFORM_SPEC_ID = 'platform';
+const SPEC_RULES_KEY = 'projects/spec-rules.json';
+
+async function saveSharedSpecRules(settings) {
+  if (!s3) return false;
+  try {
+    let current = {};
+    try {
+      current = JSON.parse((await getObjectText(SPEC_RULES_KEY)) || '{}') || {};
+    } catch {
+      current = {};
+    }
+    // The time the admin pressed Save; a save older than the shared one is dropped.
+    const savedAt = Number.isFinite(Date.parse(settings.updatedAt))
+      ? new Date(settings.updatedAt).toISOString()
+      : new Date().toISOString();
+    if (current.updatedAt && current.updatedAt > savedAt) return true;
+    const next = { ...current, updatedAt: savedAt };
+    if (settings.budgets && typeof settings.budgets === 'object') next.budgets = { ...(current.budgets || {}), ...settings.budgets };
+    if (Number(settings.maxFileSize) > 0) next.maxFileSize = Number(settings.maxFileSize);
+    await putObject(SPEC_RULES_KEY, JSON.stringify(next), 'application/json', 'no-cache');
+    return true;
+  } catch (err) {
+    console.warn('[spec rules] S3 save failed:', err?.message || err);
+    return false;
+  }
+}
+
 app.post('/api/workspace-settings', async (req, res) => {
   try {
     const { workspaceId = 'default', ...settings } = req.body || {};
+    if (!WORKSPACE_ID_RE.test(String(workspaceId))) return res.status(400).json({ error: 'Invalid workspace id.' });
     const result = await saveWorkspaceSettings(settings, workspaceId);
+    if (workspaceId === PLATFORM_SPEC_ID) result.specRulesShared = await saveSharedSpecRules(settings);
     res.json(result);
   } catch (err) {
     console.error('[workspace-settings save]', err);

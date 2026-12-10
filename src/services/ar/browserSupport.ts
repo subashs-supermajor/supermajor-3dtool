@@ -66,7 +66,8 @@ export const getArBrowserHelp = (ua?: string): ArBrowserHelp => {
   }
 
   if (android) {
-    const inApp = IN_APP.test(s) || /; wv\)/i.test(s);
+    // The Google app's browser (Google Lens QR scans) is fine: Google's AR viewer is part of it.
+    const inApp = (IN_APP.test(s) || /; wv\)/i.test(s)) && !/GSA\//.test(s);
     const firefox = /Firefox\//i.test(s);
     const browser = firefox ? 'Firefox' : /SamsungBrowser/i.test(s) ? 'Samsung Internet' : /EdgA/i.test(s) ? 'Edge' : inApp ? 'this app' : 'Chrome';
     const bad = inApp || firefox;

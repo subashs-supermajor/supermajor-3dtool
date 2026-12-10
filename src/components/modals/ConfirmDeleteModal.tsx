@@ -7,7 +7,9 @@ interface ConfirmDeleteModalProps {
   title?: string;
   itemName: string;
   itemType?: string;
-  message?: string;
+  message?: React.ReactNode;
+  /** Confirm button text; defaults to "Delete {itemType}". */
+  confirmLabel?: string;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -18,6 +20,7 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
   itemName,
   itemType = 'project',
   message,
+  confirmLabel,
   onClose,
   onConfirm,
 }) => {
@@ -92,7 +95,7 @@ export const ConfirmDeleteModal: React.FC<ConfirmDeleteModalProps> = ({
             onClose();
           }}
         >
-          Delete {itemType}
+          {confirmLabel || `Delete ${itemType}`}
         </button>
       </div>
     </Modal>

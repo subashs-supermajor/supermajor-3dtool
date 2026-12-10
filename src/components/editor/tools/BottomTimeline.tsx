@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { timelineOpened, timelineClosed } from '../../../utils/timelinePlayback';
 import {
   SceneConfig,
   CustomAnimationClip,
@@ -86,6 +87,10 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
   const [isDraggingMarkOut, setIsDraggingMarkOut] = useState<boolean>(false);
   const [draggingKeyframe, setDraggingKeyframe] = useState<{ trackId: string; kfId: string } | null>(null);
 
+  const [snapToFrame, setSnapToFrame] = useState<boolean>(true);
+  const playheadRef = useRef<HTMLDivElement>(null);
+  const timecodeRef = useRef<HTMLSpanElement>(null);
+
   const rulerRef = useRef<HTMLDivElement>(null);
   const trackAreaRef = useRef<HTMLDivElement>(null);
 
@@ -97,33 +102,33 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
     createdClips: [],
   };
 
-  // User requested: "remove all except animation 1. remove in left panel also"
   const allClips: CustomAnimationClip[] = anim.createdClips || [];
-  const rawClips = allClips.filter((c) => c.name === 'Animation 1' || c.id === 'Animation 1');
-  const anim1Clip = rawClips[0] || createDefaultVectaryClip('Animation 1', 4);
-  const createdClips: CustomAnimationClip[] = [anim1Clip];
-  const activeClip: CustomAnimationClip | null = anim1Clip;
+  const defaultClip = createDefaultVectaryClip('Animation 1', 4);
+  const createdClips: CustomAnimationClip[] = allClips.length > 0 ? allClips : [defaultClip];
+  const activeClip: CustomAnimationClip | null =
+    createdClips.find((c) => c.id === anim.activeClipId || c.name === anim.clip) || createdClips[0] || null;
+
+  // Tell the 3D stage that this timeline is driving playback.
+  useEffect(() => {
+    timelineOpened();
+    return () => timelineClosed();
+  }, []);
 
   useEffect(() => {
-    // An imported (baked-in glTF) animation is currently selected/playing —
-    // this normalization exists purely to keep the "Animation 1" created
-    // clip list tidy, and must not steal that selection back to 'created'
-    // out from under the user (this previously fired on mount and whenever
-    // allClips.length changed, unconditionally overwriting activeClipType).
     if (anim.activeClipType === 'imported') return;
-    if (allClips.length !== 1 || allClips[0]?.name !== 'Animation 1') {
+    if (allClips.length === 0) {
       onUpdateConfig((c) => ({
         ...c,
         animation: {
           ...c.animation,
-          activeClipId: anim1Clip.id,
+          activeClipId: defaultClip.id,
           activeClipType: 'created',
-          clip: anim1Clip.name,
+          clip: defaultClip.name,
           playing: false,
           time: 0,
-          createdClips: [anim1Clip],
+          createdClips: [defaultClip],
           markIn: 0,
-          markOut: anim1Clip.duration || 4,
+          markOut: defaultClip.duration || 4,
           playbackType: 'single',
         },
       }));
@@ -161,6 +166,14 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
     };
   });
 
+  const formatTimecode = (sec: number) => {
+    const clamped = Math.max(0, sec);
+    const mins = Math.floor(clamped / 60);
+    const secs = Math.floor(clamped % 60);
+    const frames = Math.floor((clamped % 1) * 30);
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+  };
+
   // Dedicated 60fps Playhead Slider & 3D Transform RAF Loop
   // Deps are ONLY stable primitives — no arrays, no objects — to prevent infinite re-run
   useEffect(() => {
@@ -177,6 +190,17 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
     livePlayheadTimeRef.current = localTime;
 
     const mv = document.getElementById('mv') as any;
+    const maxRuler = Math.max(8, Math.ceil((activeClip.duration || 4) + 2));
+
+    const syncPlayheadDom = (t: number) => {
+      if (playheadRef.current) {
+        const pct = Math.max(0, Math.min(100, (t / maxRuler) * 100));
+        playheadRef.current.style.left = `${pct}%`;
+      }
+      if (timecodeRef.current) {
+        timecodeRef.current.textContent = formatTimecode(t);
+      }
+    };
 
     const loop = (now: number) => {
       const clip = activeClipRef.current;
@@ -197,7 +221,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
         } else {
           localTime = curMarkOut;
           livePlayheadTimeRef.current = curMarkOut;
-          // setDisplayPlayheadTime via microtask to avoid mid-RAF state flush cascade
+          syncPlayheadDom(curMarkOut);
           Promise.resolve().then(() => {
             setDisplayPlayheadTime(curMarkOut);
             onUpdateConfig((c) => ({
@@ -217,15 +241,15 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
         }
       }
 
-      // Update local display state and ref (lightweight — only triggers display, not RAF)
+      // Update DOM directly at 60fps without triggering React re-renders
       livePlayheadTimeRef.current = localTime;
-      setDisplayPlayheadTime(localTime);
+      syncPlayheadDom(localTime);
 
       // Evaluate 3D model transforms in real-time
       if (mv) applyAnimationEvaluations(mv, clip, localTime);
 
-      // Throttle the heavy config state update to avoid choking React scheduler
-      if (now - lastThrottledStateUpdate > 80) {
+      // Throttle the config state update to avoid choking React scheduler
+      if (now - lastThrottledStateUpdate > 100) {
         lastThrottledStateUpdate = now;
         const t = Number(localTime.toFixed(2));
         onUpdateConfig((c) => ({
@@ -268,12 +292,16 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
     return Math.max(0, Math.min(100, (time / maxRulerTime) * 100));
   };
 
-  // Helper to convert clientX to seconds along ruler
+  // Helper to convert clientX to seconds along ruler (with optional 30fps frame snapping)
   const clientXToTime = (clientX: number) => {
     if (!rulerRef.current) return 0;
     const rect = rulerRef.current.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    return Number((ratio * maxRulerTime).toFixed(2));
+    const raw = ratio * maxRulerTime;
+    if (snapToFrame) {
+      return Number((Math.round(raw * 30) / 30).toFixed(3));
+    }
+    return Number(raw.toFixed(2));
   };
 
   // Master Handlers: Find first keyframe time and last keyframe time
@@ -403,6 +431,40 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
       }
     }
   };
+
+  // Video-editor keyboard shortcuts: Space (Play/Pause), Left/Right (Frame step), I/O (Mark In/Out)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePlay();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSeek(livePlayheadTimeRef.current - 1 / 30);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSeek(livePlayheadTimeRef.current + 1 / 30);
+      } else if (e.key === 'i' || e.key === 'I') {
+        const nextIn = Math.min(markOut - 0.1, Number(livePlayheadTimeRef.current.toFixed(2)));
+        onUpdateConfig((c) => ({
+          ...c,
+          animation: { ...c.animation, markIn: nextIn },
+        }));
+      } else if (e.key === 'o' || e.key === 'O') {
+        const nextOut = Math.max(markIn + 0.1, Number(livePlayheadTimeRef.current.toFixed(2)));
+        onUpdateConfig((c) => ({
+          ...c,
+          animation: { ...c.animation, markOut: nextOut },
+        }));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   // Jump to Start
   const handleJumpToStart = () => {
@@ -1143,10 +1205,10 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               onChange={(e) => handleKeyframeEasing(e.target.value as EasingType)}
               style={{
                 fontSize: '11px',
-                padding: '2px 6px',
+                padding: '2px 24px 2px 8px',
                 borderRadius: '4px',
                 border: '1px solid var(--line, #e2e0db)',
-                background: '#ffffff',
+                backgroundColor: '#ffffff',
                 color: 'var(--ink, #1c1b18)',
                 cursor: 'pointer',
                 outline: 'none',
@@ -1171,13 +1233,14 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               onChange={(e) => setTimelineScale(Number(e.target.value))}
               style={{
                 fontSize: '11px',
-                padding: '2px 6px',
+                padding: '2px 24px 2px 8px',
                 borderRadius: '4px',
                 border: '1px solid var(--line, #e2e0db)',
-                background: '#ffffff',
+                backgroundColor: '#ffffff',
                 color: 'var(--ink, #1c1b18)',
                 cursor: 'pointer',
                 outline: 'none',
+                height: '24px',
               }}
             >
               <option value={10}>10% (0.01s)</option>
@@ -1211,7 +1274,6 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               }}
               title="Save Video / Export Video of animation"
             >
-              <CameraIcon size={12} />
               <span>Save</span>
             </button>
           )}
@@ -1413,9 +1475,9 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
                 fontWeight: 600,
                 borderRadius: '6px',
                 border: '1px solid var(--line, #e2e0db)',
-                background: '#ffffff',
+                backgroundColor: '#ffffff',
                 color: 'var(--ink, #1c1b18)',
-                padding: '0 6px',
+                padding: '0 24px 0 6px',
                 outline: 'none',
                 cursor: 'pointer',
               }}
@@ -1425,6 +1487,82 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
               <option value="pingpong">Ping-pong</option>
             </select>
           </div>
+
+          {/* Timecode, Frame Step (-1f / +1f) & Snap Toggle */}
+          {/* <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+            <span
+              ref={timecodeRef}
+              style={{
+                fontFamily: "'Space Mono', monospace",
+                fontSize: '10.5px',
+                fontWeight: 600,
+                color: 'var(--ink, #1c1b18)',
+                background: 'var(--sunken, #f4f3ef)',
+                padding: '2px 6px',
+                borderRadius: '4px',
+                border: '1px solid var(--line, #e2e0db)',
+              }}
+              title="Current Timecode (MM:SS:FF @ 30fps)"
+            >
+              {formatTimecode(displayPlayheadTime)}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+              <button
+                type="button"
+                onClick={() => handleSeek(livePlayheadTimeRef.current - 1 / 30)}
+                style={{
+                  height: '22px',
+                  padding: '0 5px',
+                  fontSize: '10px',
+                  fontFamily: "'Space Mono', monospace",
+                  borderRadius: '4px',
+                  border: '1px solid var(--line, #e2e0db)',
+                  background: '#ffffff',
+                  color: 'var(--ink-2, #57534A)',
+                  cursor: 'pointer',
+                }}
+                title="Previous frame (Left Arrow)"
+              >
+                -1f
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSeek(livePlayheadTimeRef.current + 1 / 30)}
+                style={{
+                  height: '22px',
+                  padding: '0 5px',
+                  fontSize: '10px',
+                  fontFamily: "'Space Mono', monospace",
+                  borderRadius: '4px',
+                  border: '1px solid var(--line, #e2e0db)',
+                  background: '#ffffff',
+                  color: 'var(--ink-2, #57534A)',
+                  cursor: 'pointer',
+                }}
+                title="Next frame (Right Arrow)"
+              >
+                +1f
+              </button>
+              <button
+                type="button"
+                onClick={() => setSnapToFrame((s) => !s)}
+                style={{
+                  height: '22px',
+                  padding: '0 5px',
+                  fontSize: '10px',
+                  fontWeight: 600,
+                  borderRadius: '4px',
+                  border: '1px solid var(--line, #e2e0db)',
+                  background: snapToFrame ? 'var(--accent-bg, #FBEEE5)' : '#ffffff',
+                  color: snapToFrame ? 'var(--accent, #C05621)' : 'var(--ink-3, #999)',
+                  cursor: 'pointer',
+                }}
+                title="Snap keyframes and scrubbing to 30fps frames"
+              >
+                Snap
+              </button>
+            </div>
+          </div> */}
 
           {/* Active Model Node Track Summary / Expand button */}
           <div style={{ marginTop: 'auto' }}>
@@ -1786,6 +1924,7 @@ export const BottomTimeline: React.FC<BottomTimelineProps> = ({
 
             {/* 3. CURRENT TIME INDICATOR (PLAYHEAD / CTI) */}
             <div
+              ref={playheadRef}
               style={{
                 position: 'absolute',
                 left: `${timeToPercent(displayPlayheadTime)}%`,

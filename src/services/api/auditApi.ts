@@ -1,5 +1,6 @@
 import { db } from '../db/database';
 import { AuditLog, SafeUser } from '../../types/auth';
+import { canManageUser } from './usersApi';
 
 export interface AuditLogFilters {
   search?: string;
@@ -36,6 +37,12 @@ export const auditApi = {
   }> {
     this.checkCanView(caller);
     let logs = db.getAuditLogs();
+
+    // An Admin sees their own events and those of the users they manage.
+    if (caller.roleType !== 'SUPER_ADMIN') {
+      const visibleIds = new Set([caller.id, ...db.getUsers().filter((u) => canManageUser(caller, u)).map((u) => u.id)]);
+      logs = logs.filter((l) => Boolean(l.userId) && visibleIds.has(l.userId as string));
+    }
 
     // Search query
     if (filters.search) {

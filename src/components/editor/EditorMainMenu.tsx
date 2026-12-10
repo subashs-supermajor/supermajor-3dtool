@@ -1,17 +1,36 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Check } from 'lucide-react';
+import { useStore } from '../../state/store';
 import { EXPORT_FORMATS, ExportFormat, ExportOptions, TextureSize } from '../../services/modelExport';
 
 type SubmenuId = 'edit' | 'export' | 'settings' | 'help';
 
-interface Action {
+export interface Action {
   text: string;
   hint?: string;
   disabled?: boolean;
   /** Shown as an on/off switch; clicking flips it and keeps the menu open. */
   checked?: boolean;
-  run: () => void;
+  hasSubmenu?: boolean;
+  submenuKey?: string;
+  run?: () => void;
 }
+
+const METRIC_UNITS = [
+  'Millimeters',
+  'Centimeters',
+  'Decimeters',
+  'Meters',
+  'Kilometers',
+] as const;
+
+const IMPERIAL_UNITS = [
+  'Thou',
+  'Inches',
+  'Feet',
+  'Yards',
+  'Miles',
+] as const;
 
 export type ExportRequest = Pick<ExportOptions, 'format' | 'textureSize' | 'textureQuality' | 'selectionOnly' | 'allUvMaps' | 'includeHidden'>;
 
@@ -82,10 +101,13 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
   hasSelection,
   hasHiddenParts,
 }) => {
+  const { showToast, importUnit, setImportUnit } = useStore();
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: -9999, y: -9999 });
   const [sub, setSub] = useState<SubmenuId | null>(null);
   const [subTop, setSubTop] = useState(0);
+  const [nestedSub, setNestedSub] = useState<'importUnits' | string | null>(null);
+  const [nestedSubTop, setNestedSubTop] = useState(0);
 
   const [format, setFormat] = useState<ExportFormat>('glb');
   const [textureSize, setTextureSize] = useState<TextureSize>('original');
@@ -98,12 +120,13 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
   useLayoutEffect(() => {
     if (!isOpen || !anchorEl) return;
     const r = anchorEl.getBoundingClientRect();
-    setPos({ x: Math.max(8, r.left), y: r.bottom + 8 });
+    setPos({ x: Math.max(0, r.left), y: r.bottom + 6 });
   }, [isOpen, anchorEl]);
 
   useEffect(() => {
     if (!isOpen) {
       setSub(null);
+      setNestedSub(null);
       return;
     }
     const onDown = (e: MouseEvent) => {
@@ -113,7 +136,8 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (sub) setSub(null);
+        if (nestedSub) setNestedSub(null);
+        else if (sub) setSub(null);
         else onClose();
       }
     };
@@ -123,7 +147,7 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [isOpen, anchorEl, onClose, sub]);
+  }, [isOpen, anchorEl, onClose, sub, nestedSub]);
 
   if (!isOpen) return null;
 
@@ -137,50 +161,147 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
       if (id !== 'export' || sub !== 'export') {
         setSubTop(e.currentTarget.offsetTop);
         setSub(id);
+        setNestedSub(null);
       }
     },
     onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
       setSubTop(e.currentTarget.offsetTop);
       setSub(sub === id ? null : id);
+      setNestedSub(null);
     },
   });
   // Plain rows close any side menu, except the export panel (it holds a form).
   const plainHover = () => {
-    if (sub && sub !== 'export') setSub(null);
+    if (sub && sub !== 'export') {
+      setSub(null);
+      setNestedSub(null);
+    }
   };
 
-  const runAndClose = (fn: () => void) => () => {
+  const runAndClose = (fn?: () => void) => () => {
     onClose();
-    fn();
+    fn?.();
   };
 
-  const renderActions = (actions: Action[]) => (
-    <div className="emm-sub" role="menu" style={{ top: subTop }}>
-      {actions.map((a) =>
-        a.checked !== undefined ? (
-          <button
-            key={a.text}
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={a.checked}
-            className="emm-row"
-            disabled={a.disabled}
-            onClick={a.run}
+  const handleSelectUnit = (unit: string) => {
+    setImportUnit(unit);
+    showToast(`Import units: ${unit}`);
+    onClose();
+  };
+
+  const renderActions = (actions: Action[]) => {
+    const nestedSubCalculatedTop = Math.max(0, nestedSubTop - 110);
+    const maxTop = typeof window !== 'undefined'
+      ? Math.max(0, window.innerHeight - (pos.y + subTop) - 365)
+      : nestedSubCalculatedTop;
+    const finalNestedTop = Math.min(nestedSubCalculatedTop, maxTop);
+    const wouldFlipLeft = typeof window !== 'undefined'
+      ? pos.x + 264 + 240 + 165 > window.innerWidth
+      : false;
+
+    return (
+      <div className="emm-sub" role="menu" style={{ top: subTop }}>
+        {actions.map((a) =>
+          a.hasSubmenu ? (
+            <button
+              key={a.text}
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={nestedSub === (a.submenuKey || 'importUnits')}
+              className={`emm-row ${nestedSub === (a.submenuKey || 'importUnits') ? 'open' : ''}`}
+              disabled={a.disabled}
+              onMouseEnter={(e) => {
+                setNestedSubTop(e.currentTarget.offsetTop);
+                setNestedSub(a.submenuKey || 'importUnits');
+              }}
+              onClick={(e) => {
+                setNestedSubTop(e.currentTarget.offsetTop);
+                setNestedSub((prev) => (prev === (a.submenuKey || 'importUnits') ? null : (a.submenuKey || 'importUnits')));
+              }}
+            >
+              <span>{a.text}</span>
+              <ChevronRight size={10} aria-hidden="true" />
+            </button>
+          ) : a.checked !== undefined ? (
+            <button
+              key={a.text}
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={a.checked}
+              className="emm-row"
+              disabled={a.disabled}
+              onMouseEnter={() => setNestedSub(null)}
+              onClick={a.run}
+            >
+              <span>{a.text}</span>
+              <span className={`emm-switch ${a.checked ? 'on' : ''}`} aria-hidden="true">
+                <span />
+              </span>
+            </button>
+          ) : (
+            <button
+              key={a.text}
+              type="button"
+              role="menuitem"
+              className="emm-row"
+              disabled={a.disabled}
+              onMouseEnter={() => setNestedSub(null)}
+              onClick={runAndClose(a.run)}
+            >
+              <span>{a.text}</span>
+              {a.hint && <span className="emm-hint">{a.hint}</span>}
+            </button>
+          )
+        )}
+
+        {nestedSub === 'importUnits' && (
+          <div
+            className="emm-sub emm-units-sub"
+            role="menu"
+            aria-label="Import units"
+            style={{
+              top: finalNestedTop,
+              left: wouldFlipLeft ? 'auto' : 'calc(100% + 6px)',
+              right: wouldFlipLeft ? 'calc(100% + 6px)' : 'auto',
+            }}
           >
-            <span>{a.text}</span>
-            <span className={`emm-switch ${a.checked ? 'on' : ''}`} aria-hidden="true">
-              <span />
-            </span>
-          </button>
-        ) : (
-          <button key={a.text} type="button" role="menuitem" className="emm-row" disabled={a.disabled} onClick={runAndClose(a.run)}>
-            <span>{a.text}</span>
-            {a.hint && <span className="emm-hint">{a.hint}</span>}
-          </button>
-        )
-      )}
-    </div>
-  );
+            {METRIC_UNITS.map((u) => (
+              <button
+                key={u}
+                type="button"
+                role="menuitemradio"
+                aria-checked={importUnit === u}
+                className={`emm-row ${importUnit === u ? 'open' : ''}`}
+                onClick={() => handleSelectUnit(u)}
+              >
+                <span>{u}</span>
+                {importUnit === u && (
+                  <Check size={13} style={{ strokeWidth: 2.2, color: 'var(--ink, #1c1b18)' }} />
+                )}
+              </button>
+            ))}
+            <div className="emm-units-sep" />
+            {IMPERIAL_UNITS.map((u) => (
+              <button
+                key={u}
+                type="button"
+                role="menuitemradio"
+                aria-checked={importUnit === u}
+                className={`emm-row ${importUnit === u ? 'open' : ''}`}
+                onClick={() => handleSelectUnit(u)}
+              >
+                <span>{u}</span>
+                {importUnit === u && (
+                  <Check size={13} style={{ strokeWidth: 2.2, color: 'var(--ink, #1c1b18)' }} />
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const handleDownload = async () => {
     setExporting(true);

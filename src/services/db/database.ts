@@ -39,23 +39,18 @@ class DatabaseService {
   // --- Users ---
   getUsers(): User[] {
     const users = this.getItem<User[]>('users', INITIAL_USERS);
-    let updated = false;
-    const mapped = users.map((u) => {
-      if (!u.plainPassword) {
-        updated = true;
-        let pass = 'Password@123';
-        const em = (u.email || '').toLowerCase();
-        if (em === 'superadmin@supermajor.io') pass = 'SuperAdmin@123';
-        else if (em === 'admin@supermajor.io') pass = 'Admin@123';
-        else if (em === 'client@aerobar.com') pass = 'UserClient@123';
-        return { ...u, plainPassword: pass };
-      }
-      return u;
+    // Readable passwords left by older versions are dropped. Seeded demo
+    // accounts still on a placeholder hash keep theirs until their first
+    // sign-in, which replaces it with a real hash (see authApi).
+    let changed = false;
+    const cleaned = users.map((u) => {
+      if (u.plainPassword === undefined || /^sm_hash_(superadmin|admin|user)_sec$/.test(u.passwordHash || '')) return u;
+      changed = true;
+      const { plainPassword: _dropped, ...rest } = u;
+      return rest as User;
     });
-    if (updated) {
-      this.setItem('users', mapped);
-    }
-    return mapped;
+    if (changed) this.setItem('users', cleaned);
+    return cleaned;
   }
 
   getUserById(id: string): User | undefined {
@@ -324,9 +319,10 @@ class DatabaseService {
   }
 
   savePasswordResetToken(email: string, token: string, expiresMinutes: number = 30): void {
-    const tokens = this.getItem<Record<string, { token: string; expiresAt: number }>>('reset_tokens', {});
+    const tokens = this.getItem<Record<string, { token: string; email?: string; expiresAt: number }>>('reset_tokens', {});
     tokens[token] = {
       token,
+      email: email.toLowerCase(),
       expiresAt: Date.now() + expiresMinutes * 60 * 1000,
     };
     // Also map by email for easy lookup
@@ -335,6 +331,17 @@ class DatabaseService {
       expiresAt: Date.now() + expiresMinutes * 60 * 1000,
     };
     this.setItem('reset_tokens', tokens);
+  }
+
+  /** Returns the email a valid reset token was issued for and invalidates the token. */
+  consumePasswordResetToken(token: string): string | null {
+    const tokens = this.getItem<Record<string, { token: string; email?: string; expiresAt: number }>>('reset_tokens', {});
+    const record = tokens[token];
+    if (!record || !record.email || record.expiresAt <= Date.now()) return null;
+    delete tokens[token];
+    delete tokens['email_' + record.email];
+    this.setItem('reset_tokens', tokens);
+    return record.email;
   }
 
   verifyPasswordResetToken(token: string): boolean {

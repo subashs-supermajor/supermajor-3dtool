@@ -1,7 +1,31 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAutosaveEnabled } from '../../utils/autosavePreference';
 import { isOldDefaultLook } from '../../utils/sceneDefaults';
-import { Save } from 'lucide-react';
+import { snapshotCfg, configFingerprint, MAX_VERSIONS } from '../../utils/versionSnapshot';
+import {
+  Save,
+  ChevronLeft,
+  ChevronRight,
+  Box,
+  Sun,
+  Camera,
+  Palette,
+  MapPin,
+  Play,
+  Layers,
+  Image as ImageIcon,
+  Video,
+  Smartphone,
+  Share2,
+  Folder,
+  LayoutGrid,
+  Grid3x3,
+  CircleDot,
+  Waypoints,
+  Scan,
+  Droplet,
+  Expand,
+} from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ModelItem, ProjectItem, SelectionTarget, SceneConfig, HotspotItem, VersionSnapshot, AnimEditState, VariantItem, VariantCameraState } from '../../types';
 import { useStore, getDefaultSceneConfig, DEFAULT_SAVED_VIEWS, RECOMMENDED_SCENE_LOOK } from '../../state/store';
@@ -20,8 +44,10 @@ import { HomeView } from '../../components/views/HomeView';
 import { AllModelsView } from '../../components/views/AllModelsView';
 import { ProjectDetailView } from '../../components/views/ProjectDetailView';
 import { ArchivedView } from '../../components/views/ArchivedView';
+import { RecycleBinView } from '../../components/views/RecycleBinView';
 import { TeamView } from '../../components/views/TeamView';
-import { SettingsView } from '../../components/views/SettingsView';
+import { SettingsPage } from '../common/SettingsPage';
+import { ProfilePage } from '../common/ProfilePage';
 import { UploadView } from '../../components/views/UploadView';
 import { EditorHeader } from '../../components/editor/EditorHeader';
 import { LeftPanel } from '../../components/editor/LeftPanel';
@@ -38,22 +64,35 @@ import { InspectInspector } from '../../components/editor/right/InspectInspector
 import { MaterialInspector } from '../../components/editor/right/MaterialInspector';
 import { ScreenshotInspector } from '../../components/editor/right/ScreenshotInspector';
 import { VideoExportInspector } from '../../components/editor/right/VideoExportInspector';
+import { snapAspect, videoAspect, type SnapFormat, type SnapRatio, type VideoFormat, type VideoRatio } from '../../utils/exportSizes';
 import { VersionHistoryInspector } from '../../components/editor/right/VersionHistoryInspector';
 import { BottomTimeline } from '../../components/editor/tools/BottomTimeline';
 import { VideoExportModal } from '../../components/editor/tools/VideoExportModal';
 import { PreviewInspector, SceneDetailedStats } from '../../components/editor/right/PreviewInspector';
 import { NewProjectModal } from '../../components/modals/NewProjectModal';
 import { RenameModal } from '../../components/modals/RenameModal';
+import { ConfirmationModal } from '../../components/common/ConfirmationModal';
+import { isProjectLive, isModelLive } from '../../utils/publishState';
 import { CategoryModal } from '../../components/modals/CategoryModal';
 import { VersionCompareModal } from '../../components/modals/VersionCompareModal';
 import { computeConfigChangeSummary } from '../../utils/versionDiff';
 import { isHotspotInScope } from '../../utils/hotspotScope';
 import { deleteModelFile, saveModelFile, registerLiveBlob, saveJSONRecord } from '../../services/db/modelStorage';
+import { convertGltfPbrIfNeeded } from '../../utils/gltfPbrConverter';
 import { RotateNotice } from '../../components/common/RotateNotice';
 import { createDefaultVectaryClip } from '../../utils/animationEngine';
+import { uploadTooLargeMessage } from '../../utils/uploadLimit';
 import { Modal } from '../../components/common/Modal';
 
 type AppMode = 'shell' | 'editor';
+
+// Projects keep the name they were given; only a placeholder name is replaced
+// by the first imported file's name.
+/** Swatch colour of a variant with no model (the default variant's colour). */
+const DEFAULT_VARIANT_SWATCH = '#E8E3D7';
+
+const isUntitledProject = (project: { name?: string } | null | undefined) =>
+  !project?.name || project.name.trim() === '' || project.name === 'Untitled Project';
 
 export const StudioWorkspacePage: React.FC = () => {
   const {
@@ -69,8 +108,11 @@ export const StudioWorkspacePage: React.FC = () => {
     addModelToProject,
     createProject,
     showToast,
+    showUnsupportedModal,
     refreshProjects,
     archived,
+    deleteModelPermanently,
+    maxUploadMb,
   } = useStore();
 
   const { role, currentUser } = useAuth();
@@ -89,10 +131,10 @@ export const StudioWorkspacePage: React.FC = () => {
       return 'editor';
     }
     const urlView = searchParams.get('view') as MainView | null;
-    if (urlView && ['home', 'all', 'archived', 'team', 'settings', 'upload'].includes(urlView)) {
+    if (urlView && ['home', 'all', 'archived', 'bin', 'team', 'settings', 'profile', 'upload', 'project'].includes(urlView)) {
       return 'shell';
     }
-    const savedMode = (sessionStorage.getItem('sm_app_mode') as AppMode) || 'editor';
+    const savedMode = (sessionStorage.getItem('sm_app_mode') as AppMode) || 'shell';
     if (urlProjectId && savedMode !== 'editor') return 'shell';
     return savedMode;
   });
@@ -102,7 +144,7 @@ export const StudioWorkspacePage: React.FC = () => {
     if (urlMode === 'editor') return 'home';
     if (urlProjectId) return 'project';
     const urlView = searchParams.get('view') as MainView | null;
-    if (urlView && ['home', 'all', 'archived', 'team', 'settings', 'upload'].includes(urlView)) {
+    if (urlView && ['home', 'all', 'archived', 'bin', 'team', 'settings', 'profile', 'upload'].includes(urlView)) {
       return urlView;
     }
     return (sessionStorage.getItem('sm_current_view') as MainView) || 'home';
@@ -123,6 +165,74 @@ export const StudioWorkspacePage: React.FC = () => {
       return true;
     }
   });
+
+  // Editor left & right sidebar collapse and resize state (with min/max bounds)
+  const MIN_LEFT_WIDTH = 180;
+  const MAX_LEFT_WIDTH = 400;
+  const MIN_RIGHT_WIDTH = 240;
+  const MAX_RIGHT_WIDTH = 440;
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('sm_editor_right_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [leftPanelWidth, setLeftPanelWidth] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('sm_editor_left_width'));
+      return Number.isFinite(n) && n >= MIN_LEFT_WIDTH && n <= MAX_LEFT_WIDTH ? n : 236;
+    } catch {
+      return 236;
+    }
+  });
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('sm_editor_right_width'));
+      return Number.isFinite(n) && n >= MIN_RIGHT_WIDTH && n <= MAX_RIGHT_WIDTH ? n : 288;
+    } catch {
+      return 288;
+    }
+  });
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
+  const [leftPanelTab, setLeftPanelTab] = useState<'project' | 'workspaces'>('project');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('sm_editor_right_collapsed', String(rightPanelCollapsed));
+      localStorage.setItem('sm_editor_left_width', String(leftPanelWidth));
+      localStorage.setItem('sm_editor_right_width', String(rightPanelWidth));
+    } catch {}
+  }, [rightPanelCollapsed, leftPanelWidth, rightPanelWidth]);
+
+  const startPanelResize = (side: 'left' | 'right', e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = side === 'left' ? leftPanelWidth : rightPanelWidth;
+    setResizingSide(side);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (moveEvent: MouseEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (side === 'left') {
+        setLeftPanelWidth(Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, startWidth + dx)));
+      } else {
+        setRightPanelWidth(Math.min(MAX_RIGHT_WIDTH, Math.max(MIN_RIGHT_WIDTH, startWidth - dx)));
+      }
+    };
+
+    const onUp = () => {
+      setResizingSide(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   useEffect(() => {
     const isNew = searchParams.get('new') === 'true';
@@ -161,14 +271,14 @@ export const StudioWorkspacePage: React.FC = () => {
       }
       if (urlMode === 'editor' || (urlMod && urlMode !== 'shell')) {
         setAppMode('editor');
-      } else if ((sessionStorage.getItem('sm_app_mode') as AppMode | null) !== 'editor') {
+      } else if ((sessionStorage.getItem('sm_app_mode') as AppMode | null) !== 'editor' || searchParams.get('view') === 'project') {
         setCurrentView('project');
         setAppMode('shell');
       }
       return;
     }
     const v = searchParams.get('view') as MainView | null;
-    if (v && ['home', 'all', 'archived', 'team', 'settings', 'upload'].includes(v)) {
+    if (v && ['home', 'all', 'archived', 'bin', 'team', 'settings', 'profile', 'upload'].includes(v)) {
       setCurrentView(v);
       setSelectedProjectId(null);
       setAppMode('shell');
@@ -196,7 +306,7 @@ export const StudioWorkspacePage: React.FC = () => {
   const [animEdit, setAnimEdit] = useState<AnimEditState>({ mode: 'none', nodeId: 'root' });
   const [availableAnimations, setAvailableAnimations] = useState<string[]>([]);
   const [availableMaterials, setAvailableMaterials] = useState<string[]>([]);
-  const [editorStats, setEditorStats] = useState({
+  const [editorStats, setEditorStats] = useState<{ mb: number; tris: number; materials: number; drawCalls?: number }>({
     mb: 0,
     tris: 0,
     materials: 1,
@@ -209,11 +319,13 @@ export const StudioWorkspacePage: React.FC = () => {
   // writes format/transparency directly, and "requests" a capture by bumping
   // `screenshotRequest`'s nonce; Stage watches that prop and performs the
   // render, then clears it via onScreenshotRequestHandled.
-  const [screenshotFormat, setScreenshotFormat] = useState<'png' | 'webp' | 'jpg' | 'jpeg' | 'svg'>('png');
+  const [screenshotFormat, setScreenshotFormat] = useState<SnapFormat>('png');
   const [transparentScreenshot, setTransparentScreenshot] = useState(false);
+  const [snapRatio, setSnapRatio] = useState<SnapRatio>('original');
+  const [videoRatio, setVideoRatio] = useState<VideoRatio>('16:9');
   const [isCapturingScreenshot, setIsCapturingScreenshot] = useState(false);
   const [capturingPresetName, setCapturingPresetName] = useState<string | null>(null);
-  const [screenshotRequest, setScreenshotRequest] = useState<{ presetKey: string; nonce: number } | null>(null);
+  const [screenshotRequest, setScreenshotRequest] = useState<{ presetKey: string; ratio: SnapRatio; nonce: number } | null>(null);
 
   // 360° Video Export state — same channel pattern as the screenshot export
   // above: the right panel (VideoExportInspector) owns the resolution list
@@ -221,16 +333,17 @@ export const StudioWorkspacePage: React.FC = () => {
   // live isRecording/label back up here so the panel can reflect it.
   const [isRecording, setIsRecording] = useState(false);
   const [recordingLabel, setRecordingLabel] = useState<string | null>(null);
-  const [videoFormat, setVideoFormat] = useState<'webm' | 'mp4'>('webm');
+  const [videoFormat, setVideoFormat] = useState<VideoFormat>('mp4');
   const [recordDuration, setRecordDuration] = useState(8);
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
   const [videoRecordRequest, setVideoRecordRequest] = useState<{
     action: 'start' | 'stop';
     presetKey?: string;
+    ratio?: VideoRatio;
     nonce: number;
   } | null>(null);
 
-  // Sync navigation & active model to sessionStorage
+  // Sync navigation, active model & URL so hard refresh stays on the same page
   React.useEffect(() => {
     sessionStorage.setItem('sm_app_mode', appMode);
     sessionStorage.setItem('sm_current_view', currentView);
@@ -244,7 +357,25 @@ export const StudioWorkspacePage: React.FC = () => {
     } else {
       sessionStorage.removeItem('sm_active_model_id');
     }
-  }, [appMode, currentView, selectedProjectId, activeModelId]);
+
+    if (searchParams.get('new') === 'true') return;
+    if (appMode === 'shell') {
+      const nextUrl =
+        currentView === 'project' && selectedProjectId
+          ? `/projects?view=project&projectId=${encodeURIComponent(selectedProjectId)}`
+          : `/projects?view=${encodeURIComponent(currentView)}`;
+      if (window.location.pathname + window.location.search !== nextUrl) {
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } else if (appMode === 'editor' && activeModelId) {
+      const nextUrl = selectedProjectId
+        ? `/projects?mode=editor&projectId=${encodeURIComponent(selectedProjectId)}&modelId=${encodeURIComponent(activeModelId)}`
+        : `/projects?mode=editor&modelId=${encodeURIComponent(activeModelId)}`;
+      if (window.location.pathname + window.location.search !== nextUrl) {
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+  }, [appMode, currentView, selectedProjectId, activeModelId, searchParams]);
 
   // Modal State
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -256,6 +387,9 @@ export const StudioWorkspacePage: React.FC = () => {
   const [renameModalConfig, setRenameModalConfig] = useState<{
     isOpen: boolean;
     title: string;
+    label?: string;
+    step?: string;
+    submitLabel?: string;
     initialValue: string;
     onSave: (newName: string) => void;
   }>({
@@ -279,9 +413,76 @@ export const StudioWorkspacePage: React.FC = () => {
     setAppMode('editor');
   };
 
+  // Imports a file as one variant's own 3D model (used for every variant except
+  // the first, which is the main model).
+  const importFileIntoVariant = async (variantId: string, file: File, rawName: string) => {
+    let fileForUpload: File | Blob = file;
+    try {
+      const { blob, converted } = await convertGltfPbrIfNeeded(file);
+      if (converted) fileForUpload = blob;
+    } catch (err) {
+      console.warn('gltfPbrConverter: skipping conversion, using original file:', err);
+    }
+    const src = URL.createObjectURL(fileForUpload);
+    const mb = parseFloat((file.size / (1024 * 1024)).toFixed(2));
+    registerLiveBlob(variantId, src);
+    registerLiveBlob(src, src);
+    await saveModelFile(variantId, fileForUpload);
+    handleUpdateActiveConfig((c) => ({
+      ...c,
+      activeVariant: variantId,
+      variants: c.variants.map((item) =>
+        item.id === variantId
+          ? {
+              ...item,
+              src,
+              fileName: file.name,
+              mb,
+              fileVariant: null,
+              // A placeholder name ("Variant 2") takes the file's name.
+              label: /^Variant \d+$/.test(item.label || '') || !item.label ? rawName : item.label,
+              // A new preview image is made from the new model.
+              thumbnail: undefined,
+              image: undefined,
+              customImage: undefined,
+              camera: { orbit: '28deg 74deg 120%', fov: 29, target: undefined },
+              materials: [],
+              materialSettings: [],
+              hiddenParts: [],
+              activeMaterial: undefined,
+            }
+          : item
+      ),
+    }));
+    setEditorTarget({ t: 'variant', id: variantId });
+    showToast(`3D model added to the variant`);
+  };
+
   const handleImportFile = async (file: File) => {
     if (!file) return;
+    if (!/\.(glb|gltf)$/i.test(file.name)) {
+      const projectColor = activeProject?.tint
+        ? `var(--${activeProject.tint}, var(--accent, #C05621))`
+        : 'var(--accent, #C05621)';
+      showUnsupportedModal(file.name, projectColor);
+      return;
+    }
+    const tooLarge = uploadTooLargeMessage(file, maxUploadMb);
+    if (tooLarge) {
+      showToast(tooLarge);
+      return;
+    }
     const rawName = file.name.replace(/\.[^/.]+$/, '');
+
+    // A variant other than the first one is selected: the file becomes that
+    // variant's own 3D model (the main model is left as it is).
+    const variantRows = activeConfig?.variants || [];
+    const targetVariant = variantRows.find((v) => v.id === activeConfig?.activeVariant);
+    if (activeModel && targetVariant && variantRows.length > 1 && targetVariant.id !== variantRows[0]?.id) {
+      await importFileIntoVariant(targetVariant.id, file, rawName);
+      return;
+    }
+
     const blobUrl = URL.createObjectURL(file);
     const mb = parseFloat((file.size / (1024 * 1024)).toFixed(2));
 
@@ -326,8 +527,8 @@ export const StudioWorkspacePage: React.FC = () => {
         nextCfg.hiddenParts = [];
 
         if (nextCfg.variants && nextCfg.variants.length > 0) {
-          nextCfg.variants = nextCfg.variants.map((v) =>
-            v.id === 'c1' || v.id === 'default'
+          nextCfg.variants = nextCfg.variants.map((v, idx) =>
+            v.id === 'c1' || v.id === 'default' || idx === 0
               ? {
                   ...v,
                   ...(firstImport
@@ -336,9 +537,13 @@ export const StudioWorkspacePage: React.FC = () => {
                         sceneSettings: { ...(v.sceneSettings || v.scene || nextCfg.scene), ...RECOMMENDED_SCENE_LOOK },
                       }
                     : {}),
+                  label: rawName,
                   src: blobUrl,
                   fileName: file.name,
                   mb,
+                  thumbnail: undefined,
+                  image: undefined,
+                  customImage: undefined,
                   camera: { orbit: '28deg 74deg 120%', fov: 29, target: undefined },
                   materials: [],
                   materialSettings: [],
@@ -353,15 +558,25 @@ export const StudioWorkspacePage: React.FC = () => {
         }
         return {
           ...m,
-          name: rawName,
+          // A live model keeps the name its public link was made from.
+          name: isModelLive(m) ? m.name : rawName,
           src: blobUrl,
           mb,
+          thumbnail: undefined,
+          customImage: undefined,
           cfg: nextCfg,
         };
       });
 
-      if (currentProjectId) {
-        renameProject(currentProjectId, rawName);
+      // The project takes the imported model's name when it is still untitled
+      // or holds only this model (it is renamed on the Home page otherwise).
+      const ownerProject = currentProjectId ? findProject(currentProjectId) : null;
+      if (
+        ownerProject &&
+        !isProjectLive(ownerProject) &&
+        (isUntitledProject(ownerProject) || (ownerProject.models || []).length <= 1)
+      ) {
+        renameProject(ownerProject.id, rawName);
       }
     } else if (existingProjectFound) {
       const nextCfg = getDefaultSceneConfig(blobUrl, rawName, mb);
@@ -383,7 +598,9 @@ export const StudioWorkspacePage: React.FC = () => {
       await saveModelFile(newModelId, file);
       setActiveModelId(newModelId);
       setSelectedProjectId(existingProjectFound.id);
-      renameProject(existingProjectFound.id, rawName);
+      if (isUntitledProject(existingProjectFound)) {
+        renameProject(existingProjectFound.id, rawName);
+      }
       window.history.replaceState({}, '', `/projects?mode=editor&projectId=${existingProjectFound.id}&modelId=${newModelId}`);
     } else {
       const { projectId: newProjId, modelId: newModelId } = createProject(rawName, '', '', blobUrl, mb);
@@ -401,25 +618,116 @@ export const StudioWorkspacePage: React.FC = () => {
     showToast(`Loaded ${rawName}`);
   };
 
+  // "Upload model" in a project opens the editor on a new empty model, where the
+  // file is dropped or browsed. If the visitor leaves without importing one,
+  // the empty model is removed again (see requestExit).
+  const pendingUploadModelRef = useRef<string | null>(null);
+  const handleUploadIntoEditor = (projectId: string) => {
+    const modelId = addModelToProject(projectId, { name: 'Untitled Model', src: '', status: 'draft', mb: 0 });
+    pendingUploadModelRef.current = modelId;
+    setSelectedProjectId(projectId);
+    handleOpenEditor(modelId);
+  };
+
   const handleCreateNewProject = () => {
     const { projectId, modelId } = createProject('Untitled Project', '', '');
     lastCreatedRef.current = { projectId, modelId };
     window.open(`/projects?mode=editor&projectId=${projectId}&modelId=${modelId}`, '_blank');
   };
 
+  // One confirmation dialog for every destructive action in the editor.
+  const [confirmDialog, setConfirmDialog] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  }>({ isOpen: false, title: '', message: '', confirmLabel: 'Delete', onConfirm: () => {} });
+  const askToConfirm = (title: string, message: string, confirmLabel: string, onConfirm: () => void) =>
+    setConfirmDialog({ isOpen: true, title, message, confirmLabel, onConfirm });
+
+  // Removes one variant row (and its own 3D file), selects the first variant
+  // and keeps the Variants panel open.
+  const deleteVariantRow = (varId: string) => {
+    const rows = activeConfig?.variants || [];
+    if (rows.length <= 1 || varId === rows[0]?.id) return;
+    deleteModelFile(varId);
+    const firstId = rows[0].id;
+    handleUpdateActiveConfig((c) => {
+      const remaining = c.variants.filter((v) => v.id !== varId);
+      return {
+        ...c,
+        variants: remaining,
+        activeVariant: c.activeVariant === varId ? remaining[0]?.id || firstId : c.activeVariant,
+      };
+    });
+    setEditorTarget({ t: 'variant', id: firstId });
+    showToast('Variant deleted');
+  };
+  const confirmDeleteVariant = (varId: string) => {
+    const row = (activeConfig?.variants || []).find((v) => v.id === varId);
+    askToConfirm(
+      'Delete variant?',
+      `"${row?.label || 'This variant'}" and its 3D model file will be removed. This can't be undone.`,
+      'Delete variant',
+      () => deleteVariantRow(varId)
+    );
+  };
+
   const handleDeleteCurrentModel = () => {
     if (!activeModel) return;
     deleteModelFile(activeModel.id);
+    // Each variant's own model file goes too.
+    (activeModel.cfg?.variants || []).slice(1).forEach((v) => {
+      if (v.src) deleteModelFile(v.id);
+    });
     updateModel(activeModel.id, (m) => ({
       ...m,
       src: '',
       mb: 0,
       name: 'Untitled Model',
+      thumbnail: undefined,
+      customImage: undefined,
       cfg: {
         ...m.cfg,
-        variants: (m.cfg?.variants || []).map((v) => ({ ...v, src: '', fileName: undefined, mb: 0 })),
+        // Material edits, hidden parts and the selected material belonged to the
+        // deleted file: drop them so they don't carry over to the next import.
+        materials: [],
+        activeMaterial: undefined,
+        hiddenParts: [],
+        parts: [],
+        variants: (m.cfg?.variants || []).map((v, idx) => ({
+          ...v,
+          src: '',
+          fileName: undefined,
+          mb: 0,
+          fileVariant: null,
+          // The model is gone, so its picture, name and swatch go too.
+          label: idx === 0 ? 'Default' : `Variant ${idx + 1}`,
+          hex: DEFAULT_VARIANT_SWATCH,
+          thumbnail: undefined,
+          image: undefined,
+          customImage: undefined,
+          materials: [],
+          materialSettings: [],
+          activeMaterial: undefined,
+          hiddenParts: [],
+        })),
       },
     }));
+    // Nothing is loaded any more: clear the material and animation lists and
+    // the stats, and send the side panels back to Scene settings.
+    setAvailableMaterials([]);
+    setAvailableAnimations([]);
+    setEditorStats({ mb: 0, tris: 0, materials: 1 });
+    setSceneDetailedStats(undefined);
+    setEditorTarget({ t: 'scene' });
+    // The project was named after its only model, so it goes back to untitled too
+    // (and takes the next imported file's name again).
+    const owner = findModel(activeModel.id)?.project;
+    if (owner && (owner.models || []).length <= 1 && !isUntitledProject(owner)) {
+      renameProject(owner.id, 'Untitled Project');
+    }
     showToast('Model deleted');
   };
 
@@ -606,7 +914,7 @@ export const StudioWorkspacePage: React.FC = () => {
     if (previewingVersion) return; // Do not auto-save while in preview mode
     if (!autosaveEnabled) return; // Turned off in the editor's Settings menu
 
-    const currentConfigStr = JSON.stringify(activeConfig);
+    const currentConfigStr = configFingerprint(activeConfig);
     if (lastAutoSavedConfigRef.current === currentConfigStr) return;
 
     if (autoSaveTimerRef.current) {
@@ -619,10 +927,18 @@ export const StudioWorkspacePage: React.FC = () => {
       const existingVersions = currentCfg.versions || [];
       const lastSavedVersion = existingVersions[0];
 
+      // Nothing new since the last saved version: don't save a duplicate.
+      // (Compared with the same fingerprint used above, so a save doesn't
+      // schedule another one.)
+      if (lastSavedVersion && configFingerprint(lastSavedVersion.cfg) === configFingerprint(currentCfg)) {
+        lastAutoSavedConfigRef.current = currentConfigStr;
+        return;
+      }
+
       // Compute if there are meaningful differences
       const changes = computeConfigChangeSummary(lastSavedVersion?.cfg, currentCfg);
       if (changes.length === 0 || (changes.length === 1 && changes[0] === 'Initial project snapshot')) {
-        lastAutoSavedConfigRef.current = JSON.stringify(currentCfg);
+        lastAutoSavedConfigRef.current = currentConfigStr;
         return;
       }
 
@@ -641,10 +957,10 @@ export const StudioWorkspacePage: React.FC = () => {
         description: changes.join(' · '),
         type: 'auto',
         changeSummary: changes,
-        cfg: JSON.parse(JSON.stringify(currentCfg)),
+        cfg: snapshotCfg(currentCfg),
       };
 
-      const updatedVersions = [autoSnapshot, ...existingVersions.slice(0, 30)];
+      const updatedVersions = [autoSnapshot, ...existingVersions.slice(0, MAX_VERSIONS)];
 
       updateModel(activeModelId, (prev) => ({
         ...prev,
@@ -654,7 +970,7 @@ export const StudioWorkspacePage: React.FC = () => {
         },
       }));
 
-      lastAutoSavedConfigRef.current = JSON.stringify(currentCfg);
+      lastAutoSavedConfigRef.current = currentConfigStr;
     }, 6000); // 6-second debounce for grouping related modifications
 
     return () => {
@@ -731,6 +1047,11 @@ export const StudioWorkspacePage: React.FC = () => {
     if (deletedIds.has(targetProjId)) {
       return;
     }
+    // A model moved to the Recycle bin must not be saved back into its project.
+    try {
+      const binned: string[] = JSON.parse(localStorage.getItem(prefix + 'binned_model_ids') || '[]');
+      if (binned.includes(updatedModel.id)) return;
+    } catch { }
 
     let projectList: ProjectItem[] = [];
     try {
@@ -808,6 +1129,13 @@ export const StudioWorkspacePage: React.FC = () => {
     handleNavigate('home', null);
   };
   const requestExit = () => {
+    const pendingId = pendingUploadModelRef.current;
+    pendingUploadModelRef.current = null;
+    if (pendingId && activeModel?.id === pendingId && !activeModel.src) {
+      deleteModelPermanently(pendingId, { silent: true });
+      handleNavigate('project', activeProject?.id ?? null);
+      return;
+    }
     if (autosaveEnabled) saveAndExit();
     else setIsExitConfirmOpen(true);
   };
@@ -839,6 +1167,8 @@ export const StudioWorkspacePage: React.FC = () => {
     };
   }, [appMode, activeModelId, saveCurrentProjectSync]);
 
+  // When the last undo step was recorded (see handleUpdateActiveConfig).
+  const undoGroupRef = useRef<{ variantId: string; at: number }>({ variantId: '', at: 0 });
   const handleUpdateActiveConfig = (updater: (prev: SceneConfig) => SceneConfig) => {
     if (!activeModelId || !activeModel) return;
     const currentCfg = activeModel.cfg ? ensureVariantSettings(activeModel.cfg) : getDefaultSceneConfig();
@@ -875,11 +1205,19 @@ export const StudioWorkspacePage: React.FC = () => {
       finalConfig = switchActiveVariantInConfig(baseWithNewVariants, updatedRaw.activeVariant, liveCamera);
     } else {
       // Setting update flow:
-      // Record undo step against the active variant
-      setUndoStacksByVariant((prev) => ({
-        ...prev,
-        [currentActiveVarId]: [...(prev[currentActiveVarId] || []).slice(-30), currentCfg],
-      }));
+      // Record undo step against the active variant. Updates that follow each
+      // other within a moment (a slider drag, typing) share one step, so one
+      // Undo takes back the whole drag.
+      const nowMs = Date.now();
+      const groupWithPrevious =
+        undoGroupRef.current.variantId === currentActiveVarId && nowMs - undoGroupRef.current.at < 600;
+      undoGroupRef.current = { variantId: currentActiveVarId, at: nowMs };
+      if (!groupWithPrevious) {
+        setUndoStacksByVariant((prev) => ({
+          ...prev,
+          [currentActiveVarId]: [...(prev[currentActiveVarId] || []).slice(-30), currentCfg],
+        }));
+      }
       setRedoStacksByVariant((prev) => ({
         ...prev,
         [currentActiveVarId]: [],
@@ -898,6 +1236,7 @@ export const StudioWorkspacePage: React.FC = () => {
 
   const handleUndo = () => {
     if (currentUndoStack.length === 0 || !activeModelId || !activeModel) return;
+    undoGroupRef.current = { variantId: '', at: 0 }; // the next edit starts a new step
     const previousConfig = currentUndoStack[currentUndoStack.length - 1];
     const newUndoStack = currentUndoStack.slice(0, -1);
     const currentCfg = activeModel.cfg ? ensureVariantSettings(activeModel.cfg) : getDefaultSceneConfig();
@@ -920,6 +1259,7 @@ export const StudioWorkspacePage: React.FC = () => {
 
   const handleRedo = () => {
     if (currentRedoStack.length === 0 || !activeModelId || !activeModel) return;
+    undoGroupRef.current = { variantId: '', at: 0 };
     const nextConfig = currentRedoStack[0];
     const newRedoStack = currentRedoStack.slice(1);
     const currentCfg = activeModel.cfg ? ensureVariantSettings(activeModel.cfg) : getDefaultSceneConfig();
@@ -1003,12 +1343,20 @@ export const StudioWorkspacePage: React.FC = () => {
             config={activeConfig}
             onUpdateConfig={handleUpdateActiveConfig}
             onDeleteLight={(lid) => {
-              handleUpdateActiveConfig((c) => ({
-                ...c,
-                lights: c.lights.filter((l) => l.id !== lid),
-              }));
-              setEditorTarget({ t: 'light', id: activeConfig.lights[0]?.id || 'l1' });
-              showToast('Light removed');
+              const light = activeConfig.lights.find((l) => l.id === lid);
+              askToConfirm(
+                'Remove light?',
+                `"${light?.name || 'This light'}" will be removed from the scene. You can undo this with Ctrl+Z.`,
+                'Remove light',
+                () => {
+                  handleUpdateActiveConfig((c) => ({
+                    ...c,
+                    lights: c.lights.filter((l) => l.id !== lid),
+                  }));
+                  setEditorTarget({ t: 'light', id: activeConfig.lights[0]?.id || 'l1' });
+                  showToast('Light removed');
+                }
+              );
             }}
           />
         );
@@ -1039,25 +1387,21 @@ export const StudioWorkspacePage: React.FC = () => {
             modelId={activeModelId || ''}
             config={activeConfig}
             onUpdateConfig={handleUpdateActiveConfig}
-            onDeleteVariant={(varId) => {
-              deleteModelFile(varId);
-              handleUpdateActiveConfig((c) => {
-                const remaining = c.variants.filter((v) => v.id !== varId);
-                const nextActive = c.activeVariant === varId ? (remaining[0]?.id || 'Default') : c.activeVariant;
-                return {
-                  ...c,
-                  variants: remaining,
-                  activeVariant: nextActive,
-                };
-              });
-              setEditorTarget({ t: 'scene' });
-              showToast('Variant deleted');
-            }}
+            onDeleteMainModel={() =>
+              askToConfirm(
+                'Delete model?',
+                'The 3D model file will be removed from this project.',
+                'Delete model',
+                handleDeleteCurrentModel
+              )
+            }
+            onDeleteVariant={confirmDeleteVariant}
           />
         );
       case 'hotspot':
         return (
           <HotspotInspector
+            key={editorTarget.id}
             hotspotId={editorTarget.id}
             config={activeConfig}
             onUpdateConfig={handleUpdateActiveConfig}
@@ -1121,7 +1465,9 @@ export const StudioWorkspacePage: React.FC = () => {
             onTransparentChange={setTransparentScreenshot}
             isCapturing={isCapturingScreenshot}
             capturingPresetName={capturingPresetName}
-            onCapture={(presetKey) => setScreenshotRequest({ presetKey, nonce: Date.now() })}
+            ratio={snapRatio}
+            onRatioChange={setSnapRatio}
+            onCapture={(presetKey, ratio) => setScreenshotRequest({ presetKey, ratio, nonce: Date.now() })}
           />
         );
       case 'video':
@@ -1134,7 +1480,9 @@ export const StudioWorkspacePage: React.FC = () => {
             duration={recordDuration}
             onDurationChange={setRecordDuration}
             countdownSeconds={countdownSeconds}
-            onStart={(presetKey) => setVideoRecordRequest({ action: 'start', presetKey, nonce: Date.now() })}
+            ratio={videoRatio}
+            onRatioChange={setVideoRatio}
+            onStart={(presetKey, ratio) => setVideoRecordRequest({ action: 'start', presetKey, ratio, nonce: Date.now() })}
             onStop={() => setVideoRecordRequest({ action: 'stop', nonce: Date.now() })}
           />
         );
@@ -1196,26 +1544,47 @@ export const StudioWorkspacePage: React.FC = () => {
                 {currentView === 'home' && !selectedProjectId && (
                   <HomeView
                     searchQuery={searchQuery}
-                    onOpenProject={(pid) => {
-                      const p = projects.find((proj) => proj.id === pid);
-                      if (p && p.models.length > 0) {
-                        handleOpenEditor(p.models[0].id);
-                      } else {
-                        handleNavigate('project', pid);
-                      }
-                    }}
+                    onOpenProject={(pid) => handleNavigate('project', pid)}
                     onOpenNewProject={handleCreateNewProject}
                     onOpenUpload={(pid) => {
-                      setSelectedProjectId(pid || projects[0]?.id);
-                      setCurrentView('upload');
+                      const target = pid || projects[0]?.id;
+                      if (target) {
+                        handleUploadIntoEditor(target);
+                      } else {
+                        setCurrentView('upload');
+                      }
                     }}
                     onOpenAllModels={() => handleNavigate('all', null)}
                     onOpenRenameProject={(proj) => {
+                      if (isProjectLive(proj)) {
+                        showToast('This project is live, so its name can no longer be changed');
+                        return;
+                      }
                       setRenameModalConfig({
                         isOpen: true,
                         title: 'Rename project',
+                        label: 'Project name',
                         initialValue: proj.name,
-                        onSave: (newName) => renameProject(proj.id, newName),
+                        onSave: (newName) => {
+                          renameProject(proj.id, newName);
+                          showToast('Project renamed');
+                        },
+                      });
+                    }}
+                    onOpenRenameModel={(model) => {
+                      if (isModelLive(model)) {
+                        showToast('This model is live, so its name can no longer be changed');
+                        return;
+                      }
+                      setRenameModalConfig({
+                        isOpen: true,
+                        title: 'Rename model',
+                        label: 'Model name',
+                        initialValue: model.name,
+                        onSave: (newName) => {
+                          updateModel(model.id, (m) => ({ ...m, name: newName }));
+                          showToast('Model renamed');
+                        },
                       });
                     }}
                   />
@@ -1235,11 +1604,12 @@ export const StudioWorkspacePage: React.FC = () => {
                     searchQuery={searchQuery}
                     onOpenModel={handleOpenEditor}
                     onPreviewModel={handlePreview}
-                    onOpenUpload={(pid) => {
-                      setSelectedProjectId(pid);
-                      setCurrentView('upload');
-                    }}
+                    onOpenUpload={handleUploadIntoEditor}
                     onOpenRenameProject={(p) => {
+                      if (isProjectLive(p)) {
+                        showToast('This project is live, so its name can no longer be changed');
+                        return;
+                      }
                       setRenameModalConfig({
                         isOpen: true,
                         title: 'Rename project',
@@ -1258,9 +1628,13 @@ export const StudioWorkspacePage: React.FC = () => {
                   <ArchivedView onOpenModel={handleOpenEditor} onPreviewModel={handlePreview} />
                 )}
 
+                {currentView === 'bin' && <RecycleBinView />}
+
                 {currentView === 'team' && <TeamView />}
 
-                {currentView === 'settings' && <SettingsView />}
+                {currentView === 'settings' && <SettingsPage embedded />}
+
+                {currentView === 'profile' && <ProfilePage embedded />}
 
                 {currentView === 'upload' && (
                   <UploadView
@@ -1288,16 +1662,21 @@ export const StudioWorkspacePage: React.FC = () => {
               onRedo={handleRedo}
               onBack={requestExit}
               onOpenRename={() => {
+                // Only the model is renamed here; projects are renamed on the Home page.
+                const modelId = activeModel.id;
+                if (isModelLive(activeModel)) {
+                  showToast('This model is live, so its name can no longer be changed');
+                  return;
+                }
                 setRenameModalConfig({
                   isOpen: true,
-                  title: 'Rename project & model',
+                  title: 'Rename model',
+                  label: 'Model name',
+                  submitLabel: 'Save',
                   initialValue: activeModel.name,
                   onSave: (newName) => {
-                    updateModel(activeModel.id, (m) => ({ ...m, name: newName }));
-                    if (activeProject) {
-                      renameProject(activeProject.id, newName);
-                    }
-                    showToast('Renamed successfully');
+                    updateModel(modelId, (m) => ({ ...m, name: newName }));
+                    showToast('Model renamed');
                   },
                 });
               }}
@@ -1313,11 +1692,10 @@ export const StudioWorkspacePage: React.FC = () => {
 
             <div className="edmain">
               <div
+                className={`ed-panel-wrap ${resizingSide === 'left' ? 'is-resizing' : ''}`}
                 style={{
-                  position: 'relative',
-                  display: 'flex',
-                  height: '100%',
-                  flexShrink: 0,
+                  width: leftPanelWidth,
+                  flexBasis: leftPanelWidth,
                   ...(isPreviewMode ? { opacity: 0.65, userSelect: 'none' } : {}),
                 }}
               >
@@ -1325,6 +1703,8 @@ export const StudioWorkspacePage: React.FC = () => {
                   config={activeConfig}
                   modelId={activeModel.id}
                   projectName={activeProject?.name}
+                  activeTab={leftPanelTab}
+                  onTabChange={setLeftPanelTab}
                   onNavigateToWorkspaces={requestExit}
                   onOpenModel={handleOpenEditor}
                   selectedTarget={editorTarget}
@@ -1384,18 +1764,7 @@ export const StudioWorkspacePage: React.FC = () => {
                   }}
                   onDeleteVariant={(varId) => {
                     if (isPreviewMode) return;
-                    deleteModelFile(varId);
-                    handleUpdateActiveConfig((c) => {
-                      const remaining = c.variants.filter((v) => v.id !== varId);
-                      const nextActive = c.activeVariant === varId ? (remaining[0]?.id || 'Default') : c.activeVariant;
-                      return {
-                        ...c,
-                        variants: remaining,
-                        activeVariant: nextActive,
-                      };
-                    });
-                    setEditorTarget({ t: 'scene' });
-                    showToast('Variant deleted');
+                    confirmDeleteVariant(varId);
                   }}
                   onStartPlaceHotspot={() => {
                     if (isPreviewMode) return;
@@ -1425,7 +1794,16 @@ export const StudioWorkspacePage: React.FC = () => {
                 )}
               </div>
 
-              <div style={{ flex: 1, position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <div
+                className={`ed-resizer ${resizingSide === 'left' ? 'is-active' : ''}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize left sidebar"
+                title="Drag to resize left sidebar"
+                onMouseDown={(e) => startPanelResize('left', e)}
+              />
+
+              <div style={{ flex: 1, minWidth: 0, position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                 {/* Live 3D Version Preview Top Banner */}
                 {previewingVersion && (
                   <div
@@ -1507,12 +1885,12 @@ export const StudioWorkspacePage: React.FC = () => {
                             description: 'Automatic safety checkpoint created before version restore',
                             type: 'restore',
                             changeSummary: ['Safety checkpoint before rollback'],
-                            cfg: JSON.parse(JSON.stringify(activeConfig)),
+                            cfg: snapshotCfg(activeConfig),
                           };
 
                           handleUpdateActiveConfig((c) => ({
                             ...previewingVersion.cfg,
-                            versions: [safetyBackup, ...(c.versions || [])],
+                            versions: [safetyBackup, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
                           }));
 
                           setPreviewingVersion(null);
@@ -1559,6 +1937,7 @@ export const StudioWorkspacePage: React.FC = () => {
                         mb: loadedStats.mb,
                         tris: loadedStats.tris,
                         materials: loadedStats.materials,
+                        drawCalls: loadedStats.drawCalls,
                       });
                       if (loadedStats.detailedStats) {
                         setSceneDetailedStats(loadedStats.detailedStats);
@@ -1567,8 +1946,34 @@ export const StudioWorkspacePage: React.FC = () => {
                     onAvailableAnimationsChange={setAvailableAnimations}
                     onAvailableMaterialsChange={setAvailableMaterials}
                     onImportFile={handleImportFile}
-                    onDeleteModel={handleDeleteCurrentModel}
+                    onDeleteModel={() => {
+                      const rows = activeConfig?.variants || [];
+                      // The variant picked in the left panel wins over the viewer's
+                      // active one, so only that variant is deleted.
+                      const pickedId = editorTarget?.t === 'variant' ? editorTarget.id : undefined;
+                      const active =
+                        rows.find((v) => v.id === pickedId && v.id !== rows[0]?.id) ||
+                        rows.find((v) => v.id === activeConfig?.activeVariant);
+                      if (active && rows.length > 1 && active.id !== rows[0]?.id) {
+                        // A variant other than the first is showing: delete that variant.
+                        confirmDeleteVariant(active.id);
+                        return;
+                      }
+                      askToConfirm(
+                        'Delete model?',
+                        'The 3D model file will be removed from this project. Variants, hotspots and settings stay.',
+                        'Delete model',
+                        handleDeleteCurrentModel
+                      );
+                    }}
                     screenshotFormat={screenshotFormat}
+                    exportFrameAspect={
+                      editorTarget.t === 'screenshot'
+                        ? snapAspect(snapRatio)
+                        : editorTarget.t === 'video'
+                          ? videoAspect(videoRatio)
+                          : null
+                    }
                     transparentScreenshot={transparentScreenshot}
                     isCapturingScreenshot={isCapturingScreenshot}
                     onScreenshotCaptureStart={(presetName) => {
@@ -1615,7 +2020,156 @@ export const StudioWorkspacePage: React.FC = () => {
                 )}
               </div>
 
-              <aside className="rpanel">{renderRightInspector()}</aside>
+              {!rightPanelCollapsed && (
+                <div
+                  className={`ed-resizer ${resizingSide === 'right' ? 'is-active' : ''}`}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize right sidebar"
+                  title="Drag to resize right sidebar"
+                  onMouseDown={(e) => startPanelResize('right', e)}
+                />
+              )}
+
+              <div
+                className={`ed-panel-wrap ${rightPanelCollapsed ? 'is-collapsed' : ''} ${resizingSide === 'right' ? 'is-resizing' : ''}`}
+                style={{
+                  width: rightPanelCollapsed ? 44 : rightPanelWidth,
+                  flexBasis: rightPanelCollapsed ? 44 : rightPanelWidth,
+                }}
+              >
+                {rightPanelCollapsed ? (
+                  <div className="ed-collapsed-rail ed-collapsed-rail--right" aria-label="Collapsed right sidebar">
+                    <button
+                      type="button"
+                      className="ed-collapsed-rail__btn"
+                      title="Expand right sidebar"
+                      aria-label="Expand right sidebar"
+                      onClick={() => setRightPanelCollapsed(false)}
+                    >
+                      <ChevronLeft size={15} />
+                    </button>
+                    <div className="ed-collapsed-rail__sep" />
+                    <button
+                      type="button"
+                      className="ed-collapsed-rail__btn"
+                      title="Environment"
+                      aria-label="Environment"
+                      onClick={() => {
+                        setEditorTarget({ t: 'scene' });
+                        setRightPanelCollapsed(false);
+                      }}
+                    >
+                      <Sun size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="ed-collapsed-rail__btn"
+                      title="Background"
+                      aria-label="Background"
+                      onClick={() => {
+                        setEditorTarget({ t: 'scene' });
+                        setRightPanelCollapsed(false);
+                      }}
+                    >
+                      <Palette size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ed-collapsed-rail__btn ${activeConfig.scene.ground ? 'on' : ''}`}
+                      title="Ground plane"
+                      aria-label="Ground plane"
+                      onClick={() =>
+                        handleUpdateActiveConfig((c) => ({
+                          ...c,
+                          scene: { ...c.scene, ground: !c.scene.ground },
+                        }))
+                      }
+                    >
+                      <Grid3x3 size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ed-collapsed-rail__btn ${activeConfig.scene.shadow !== false ? 'on' : ''}`}
+                      title="Contact shadow"
+                      aria-label="Contact shadow"
+                      onClick={() =>
+                        handleUpdateActiveConfig((c) => ({
+                          ...c,
+                          scene: { ...c.scene, shadow: c.scene.shadow === false },
+                        }))
+                      }
+                    >
+                      <CircleDot size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ed-collapsed-rail__btn ${activeConfig.scene.wireframe ? 'on' : ''}`}
+                      title="Wireframe"
+                      aria-label="Wireframe"
+                      onClick={() =>
+                        handleUpdateActiveConfig((c) => ({
+                          ...c,
+                          scene: { ...c.scene, wireframe: !c.scene.wireframe },
+                        }))
+                      }
+                    >
+                      <Waypoints size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ed-collapsed-rail__btn ${activeConfig.scene.xray ? 'on' : ''}`}
+                      title="X-Ray"
+                      aria-label="X-Ray"
+                      onClick={() =>
+                        handleUpdateActiveConfig((c) => ({
+                          ...c,
+                          scene: { ...c.scene, xray: !c.scene.xray },
+                        }))
+                      }
+                    >
+                      <Scan size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ed-collapsed-rail__btn ${(activeConfig.scene.saturation ?? 1) !== 1 ? 'on' : ''}`}
+                      title="Saturation"
+                      aria-label="Saturation"
+                      onClick={() => {
+                        setEditorTarget({ t: 'scene' });
+                        setRightPanelCollapsed(false);
+                      }}
+                    >
+                      <Droplet size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ed-collapsed-rail__btn ${(activeConfig.scene.explode ?? 0) > 0 ? 'on' : ''}`}
+                      title="Explode"
+                      aria-label="Explode"
+                      onClick={() => {
+                        setEditorTarget({ t: 'scene' });
+                        setRightPanelCollapsed(false);
+                      }}
+                    >
+                      <Expand size={15} />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="rpanel-collapse-btn"
+                      aria-label="Collapse right sidebar"
+                      title="Collapse right sidebar"
+                      onClick={() => setRightPanelCollapsed(true)}
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                    <aside className="rpanel">{renderRightInspector()}</aside>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1639,9 +2193,23 @@ export const StudioWorkspacePage: React.FC = () => {
           }}
         />
 
+        <ConfirmationModal
+          isOpen={confirmDialog.isOpen}
+          title={confirmDialog.title}
+          message={confirmDialog.message}
+          confirmLabel={confirmDialog.confirmLabel}
+          isDanger
+          onConfirm={confirmDialog.onConfirm}
+          onClose={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
+        />
+
         <RenameModal
+          key={renameModalConfig.title}
           isOpen={renameModalConfig.isOpen}
           title={renameModalConfig.title}
+          label={renameModalConfig.label}
+          step={renameModalConfig.step}
+          submitLabel={renameModalConfig.submitLabel}
           initialValue={renameModalConfig.initialValue}
           onClose={() => setRenameModalConfig((prev) => ({ ...prev, isOpen: false }))}
           onSave={renameModalConfig.onSave}
@@ -1699,12 +2267,12 @@ export const StudioWorkspacePage: React.FC = () => {
               description: 'Automatic safety checkpoint created before version restore',
               type: 'restore',
               changeSummary: ['Safety checkpoint before rollback'],
-              cfg: JSON.parse(JSON.stringify(activeConfig)),
+              cfg: snapshotCfg(activeConfig),
             };
 
             handleUpdateActiveConfig((c) => ({
               ...snapshot.cfg,
-              versions: [safetyBackup, ...(c.versions || [])],
+              versions: [safetyBackup, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
             }));
             setCompareVersion(null);
             showToast(`Restored version: "${snapshot.name || snapshot.note}"`);

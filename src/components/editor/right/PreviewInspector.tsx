@@ -31,25 +31,13 @@ interface PreviewInspectorProps {
   onExitPreview?: () => void;
 }
 
-// Admin & Superadmin 3D Spec Rules from Image 2
-const ADMIN_SPEC_BUDGETS: Record<string, number> = {
-  Eyewear: 50000,
-  Watches: 75000,
-  Jewelry: 60000,
-  Handbags: 45000,
-  Footwear: 80000,
-  Other: 50000,
-};
-
-const MAX_GEOMETRY_FILE_SIZE_MB = 25;
-
 export const PreviewInspector: React.FC<PreviewInspectorProps> = ({
   model,
   config,
   stats,
   detailedStats,
 }) => {
-  const { budgets, showToast } = useStore();
+  const { budgets, showToast, projects } = useStore();
   const [activeTab, setActiveTab] = useState<'specs' | 'assets' | 'perf'>('specs');
   const [showOptModal, setShowOptModal] = useState(false);
   const currentModelMb = model.mb || stats.mb || 2.7;
@@ -62,8 +50,6 @@ export const PreviewInspector: React.FC<PreviewInspectorProps> = ({
   const [isMeasuringFps, setIsMeasuringFps] = useState(false);
 
   // Screen blur benchmark overlay state
-  const [isScreenBlurred, setIsScreenBlurred] = useState(false);
-  const [blurBenchmarkType, setBlurBenchmarkType] = useState<'loading' | 'performance' | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -203,15 +189,20 @@ export const PreviewInspector: React.FC<PreviewInspectorProps> = ({
   const currentEmpty = liveStats?.empty ?? detailedStats?.empty ?? 0;
 
   // Active Category Target Budget from Admin & Superadmin Settings
-  const modelCategory = (model as any).cat || (model as any).category || 'Watches';
-  const adminCategoryBudget = budgets?.[modelCategory] ?? ADMIN_SPEC_BUDGETS[modelCategory] ?? 75000;
+  // The budget an admin set for this model's project category (Settings → 3D Spec Rules).
+  const modelCategory =
+    (projects || []).find((p) => p.id === (model as any).pid)?.cat ||
+    (model as any).cat ||
+    (model as any).category ||
+    'Other';
+  const adminCategoryBudget = budgets?.[modelCategory] ?? budgets?.Other ?? 120000;
 
   // Real-time analysis benchmark for Loading time (rapid, dynamic based on model)
   const handleRefreshLoadingTime = (e: React.MouseEvent) => {
     e.stopPropagation();
     setIsMeasuringLoad(true);
-    setIsScreenBlurred(true);
-    setBlurBenchmarkType('loading');
+    // No full-screen blur: blurring over the live 3D view is itself very heavy
+    // and froze the page while it measured.
 
     setTimeout(() => {
       const mb = model.mb || stats.mb || 2.7;
@@ -220,38 +211,59 @@ export const PreviewInspector: React.FC<PreviewInspectorProps> = ({
       setSceneSize(computedSize);
       setApproxLoadingTime(computedTime);
       setHasMeasuredLoading(true);
-      setIsScreenBlurred(false);
       setIsMeasuringLoad(false);
-      setBlurBenchmarkType(null);
       showToast(`Scene size: ${computedSize}, Approx. loading time: ${computedTime}`);
     }, 350);
   };
 
-  // Real-time analysis benchmark for Performance (FPS) (snappy, sub-second live sampling)
+  // Performance (FPS) benchmark. The model turns slowly for a moment so the 3D
+  // view really redraws every frame, and the frame rate is measured from those
+  // frames. Nothing covers the page and nothing blocks it while it runs.
   const handleRefreshPerformance = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isMeasuringFps) return;
     setIsMeasuringFps(true);
-    setIsScreenBlurred(true);
-    setBlurBenchmarkType('performance');
+
+    const mv: any = document.querySelector('.well model-viewer');
+    const SAMPLE_MS = 1500;
+    const prevAutoRotate = mv ? !!mv.autoRotate : false;
+    const prevDelay = mv?.autoRotateDelay;
+    const prevSpeed = mv?.rotationPerSecond;
+    const prevOrbit = mv?.getCameraOrbit?.()?.toString?.();
+    if (mv) {
+      mv.autoRotateDelay = 0;
+      mv.rotationPerSecond = '30deg';
+      mv.autoRotate = true;
+    }
 
     let frameCount = 0;
-    const start = performance.now();
+    let worstFrame = 0;
+    let last = performance.now();
+    const start = last;
 
-    const sampleFrames = () => {
+    const sampleFrames = (now: number) => {
       frameCount++;
-      const elapsed = performance.now() - start;
-      if (elapsed < 350) {
+      worstFrame = Math.max(worstFrame, now - last);
+      last = now;
+      if (now - start < SAMPLE_MS) {
         requestAnimationFrame(sampleFrames);
-      } else {
-        const calculatedFps = Math.min(240, Math.max(30, Math.round((frameCount / elapsed) * 1000)));
-        const finalFps = calculatedFps > 0 ? calculatedFps : 120;
-        setFramesPerSecond(finalFps);
-        setHasMeasuredPerformance(true);
-        setIsScreenBlurred(false);
-        setIsMeasuringFps(false);
-        setBlurBenchmarkType(null);
-        showToast(`Performance: ${finalFps} Frames per second`);
+        return;
       }
+      if (mv) {
+        mv.autoRotate = prevAutoRotate;
+        if (prevDelay !== undefined) mv.autoRotateDelay = prevDelay;
+        if (prevSpeed !== undefined) mv.rotationPerSecond = prevSpeed;
+        if (prevOrbit) {
+          mv.cameraOrbit = prevOrbit;
+          mv.jumpCameraToGoal?.();
+        }
+      }
+      const elapsed = now - start;
+      const finalFps = Math.min(240, Math.max(1, Math.round((frameCount / elapsed) * 1000)));
+      setFramesPerSecond(finalFps);
+      setHasMeasuredPerformance(true);
+      setIsMeasuringFps(false);
+      showToast(`Performance: ${finalFps} frames per second (slowest frame ${Math.round(worstFrame)} ms)`);
     };
 
     requestAnimationFrame(sampleFrames);
@@ -684,56 +696,6 @@ export const PreviewInspector: React.FC<PreviewInspectorProps> = ({
         )}
       </div>
 
-
-      {/* ── 3-SECOND FULL-SCREEN SUBTLE BLUR OVERLAY ON ROTATE CLICK ── */}
-      {isScreenBlurred && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 999999,
-            backdropFilter: 'blur(5px)',
-            WebkitBackdropFilter: 'blur(5px)',
-            backgroundColor: 'rgba(255, 255, 255, 0.28)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'all',
-            cursor: 'wait',
-          }}
-        >
-          <div
-            style={{
-              background: 'var(--paper, #ffffff)',
-              border: '1px solid var(--line-2, #d2ccbf)',
-              borderRadius: '12px',
-              padding: '16px 24px',
-              boxShadow: '0 16px 36px rgba(22, 21, 15, 0.16)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '12px',
-            }}
-          >
-            <RotateCwIcon
-              size={18}
-              style={{
-                color: 'var(--ink, #16150f)',
-                animation: 'spin 1s linear infinite',
-              }}
-            />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--ink, #16150f)' }}>
-                {blurBenchmarkType === 'loading'
-                  ? 'Analyzing loading time & scene size...'
-                  : 'Analyzing frames per second performance...'}
-              </span>
-              <span style={{ fontSize: '11px', color: 'var(--ink-2, #57534a)' }}>
-                Measuring scene metrics (3s)...
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Optimization Tips Modal */}
       {showOptModal && (

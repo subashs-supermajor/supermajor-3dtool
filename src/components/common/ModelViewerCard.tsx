@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { ModelItem } from '../../types';
 import { MoreDotsIcon, EyeIcon, ArchiveIcon, CloseIcon } from '../icons';
 import { Menu } from './Menu';
+import { ConfirmDeleteModal } from '../modals/ConfirmDeleteModal';
 import { useStore } from '../../state/store';
 import { getOrRestoreLiveBlobUrl, isLiveBlobUrl } from '../../services/db/modelStorage';
 import { formatLastWorked } from '../../utils/dateFormat';
@@ -15,8 +16,9 @@ interface ModelCardProps {
 }
 
 export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, onOpen, onPreview }) => {
-  const { duplicateModel, archiveModel, restoreModel, deleteModelPermanently } = useStore();
+  const { duplicateModel, archiveModel, restoreModel, moveModelToBin } = useStore();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
 
   const hasImportedModel = Boolean(model.src && model.src.trim() !== '');
@@ -54,6 +56,13 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
       isCancelled = true;
     };
   }, [hasImportedModel, model.src, model.id, model.pname, model.name]);
+
+  const savedImage =
+    model.customImage ||
+    model.thumbnail ||
+    model.cfg?.variants?.[0]?.customImage ||
+    model.cfg?.variants?.[0]?.thumbnail ||
+    '';
 
   const getStatusChip = (status: string) => {
     if (isArchived) {
@@ -108,10 +117,10 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
           run: () => restoreModel(model.id),
         },
         {
-          text: 'Delete permanently',
+          text: 'Move to Recycle bin',
           icon: <CloseIcon size={14} />,
           danger: true,
-          run: () => deleteModelPermanently(model.id),
+          run: () => setConfirmDeleteOpen(true),
         },
       ]
     : [
@@ -135,10 +144,10 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
           run: () => archiveModel(model.id),
         },
         {
-          text: 'Delete',
+          text: 'Move to Recycle bin',
           icon: <CloseIcon size={14} />,
           danger: true,
-          run: () => deleteModelPermanently(model.id),
+          run: () => setConfirmDeleteOpen(true),
         },
       ];
 
@@ -146,14 +155,23 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
     <div
       className="card"
       style={{ cursor: 'pointer' }}
+      role="link"
+      tabIndex={0}
+      aria-label={`Open ${model.name} in editor`}
       onClick={() => onOpen(model.id)}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          onOpen(model.id);
+        }
+      }}
     >
       <div className="thumb">
         <div className="badge">{getStatusChip(model.status)}</div>
         <button
           ref={moreBtnRef}
           className="more"
-          aria-label="Model options"
+          aria-label={`Options for ${model.name}`}
           onClick={(e) => {
             e.stopPropagation();
             setMenuOpen(true);
@@ -161,7 +179,15 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
         >
           <MoreDotsIcon size={14} />
         </button>
-        {hasImportedModel && cardSrc ? (
+        {hasImportedModel && savedImage ? (
+          // The image saved from the editor (its lighting, colours and materials).
+          <img
+            src={savedImage}
+            alt={model.name}
+            draggable={false}
+            style={{ width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
+          />
+        ) : hasImportedModel && cardSrc ? (
           <model-viewer
             src={cardSrc}
             camera-orbit="28deg 74deg 115%"
@@ -214,6 +240,24 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
         align="right"
         onClose={() => setMenuOpen(false)}
       />
+
+      <div onClick={(e) => e.stopPropagation()}>
+        <ConfirmDeleteModal
+          isOpen={confirmDeleteOpen}
+          title="Move model to Recycle bin"
+          itemName={model.name}
+          itemType="model"
+          confirmLabel="Move to Recycle bin"
+          message={
+            <>
+              <strong style={{ color: 'var(--ink)' }}>"{model.name}"</strong> will be removed from {isArchived ? 'Archived' : 'its project'}.
+              {' ' + 'It stays in the Recycle bin for 30 days, and you can restore it from there until then.'}
+            </>
+          }
+          onClose={() => setConfirmDeleteOpen(false)}
+          onConfirm={() => moveModelToBin(model.id)}
+        />
+      </div>
     </div>
   );
 };

@@ -42,6 +42,10 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      // Oldest browsers the build must run on: Safari/iOS 14, Chrome/Android 87,
+      // Firefox 78, Edge 88. Newer syntax is compiled down to these.
+      target: ['es2020', 'chrome87', 'safari14', 'firefox78', 'edge88'],
+      cssTarget: ['chrome87', 'safari14', 'firefox78'],
       rollupOptions: {
         output: {
           manualChunks: {

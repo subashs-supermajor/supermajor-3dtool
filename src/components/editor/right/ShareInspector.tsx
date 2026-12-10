@@ -8,6 +8,7 @@ import { retryPublishToS3 } from '../../../services/publishService';
 import { normalizeDomain } from '../../../utils/domainSecurity';
 import { Copy, ExternalLink } from 'lucide-react';
 import { copyToClipboard } from '../../../utils/clipboard';
+import { getPublicPath } from '../../../utils/slugify';
 
 function syncDomainToPublishedCache(projectId?: string, projectSlug?: string, updatedDomains?: string[]) {
   if (!updatedDomains || typeof window === 'undefined') return;
@@ -61,13 +62,13 @@ export const ShareInspector: React.FC<ShareInspectorProps> = ({
   const project = (projects || []).find((p) => p.id === projectId);
 
   const cleanPath = project?.ownerUsername && project?.projectSlug
-    ? `/${project.ownerUsername}/${project.projectSlug}`
+    ? getPublicPath(project.ownerUsername, project.projectSlug, model.publicSlug)
     : (project?.publicUrl?.startsWith('/') ? project.publicUrl : `/e/${projectId}`);
 
   const publicUrl = (() => {
     const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
     if (project?.ownerUsername && project?.projectSlug) {
-      return `${origin}/${project.ownerUsername}/${project.projectSlug}`;
+      return `${origin}${cleanPath}`;
     }
     if (project?.publicUrl?.startsWith('http://') || project?.publicUrl?.startsWith('https://')) {
       try {

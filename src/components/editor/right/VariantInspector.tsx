@@ -1,12 +1,15 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SceneConfig } from '../../../types';
 import { PaletteIcon, UploadIcon, BoxIcon, CloseIcon, ImageIcon, TrashIcon, FullscreenIcon } from '../../icons';
 import { useStore } from '../../../state/store';
+import { uploadTooLargeMessage } from '../../../utils/uploadLimit';
 import { saveModelFile, deleteModelFile, registerLiveBlob } from '../../../services/db/modelStorage';
 import { convertGltfPbrIfNeeded } from '../../../utils/gltfPbrConverter';
 import { getThreeScene } from '../../../utils/explodeModel';
 import { LucideCamera } from 'lucide-react';
 import { captureCleanModelSnapshot } from '../../../utils/modelSnapshot';
+import { cloneDefaultVariantSettings } from '../../../utils/variantIsolation';
+import { VariantItem } from '../../../types';
 
 interface VariantInspectorProps {
   variantId: string;
@@ -14,6 +17,8 @@ interface VariantInspectorProps {
   config: SceneConfig;
   onUpdateConfig: (updater: (prev: SceneConfig) => SceneConfig) => void;
   onDeleteVariant: (variantId: string) => void;
+  /** Deletes the main model (the first variant's model). */
+  onDeleteMainModel?: () => void;
 }
 
 export const VariantInspector: React.FC<VariantInspectorProps> = ({
@@ -22,14 +27,64 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
   config,
   onUpdateConfig,
   onDeleteVariant,
+  onDeleteMainModel,
 }) => {
-  const { showToast, updateModel } = useStore();
+  const { showToast, updateModel, maxUploadMb } = useStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [showImageModal, setShowImageModal] = useState<boolean>(false);
+
+  // Looks built into the loaded 3D file (glTF material variants).
+  const [fileVariants, setFileVariants] = useState<string[]>([]);
+  useEffect(() => {
+    // The viewer element is replaced when models or Preview mode change, so
+    // always look it up afresh, and listen for any viewer's 'load' (capture
+    // phase, since that event doesn't bubble).
+    const read = () => {
+      const mv: any = document.getElementById('mv');
+      setFileVariants(mv && Array.isArray(mv.availableVariants) ? [...mv.availableVariants] : []);
+    };
+    const onLoad = (e: Event) => {
+      if ((e.target as Element | null)?.tagName === 'MODEL-VIEWER') read();
+    };
+    read();
+    document.addEventListener('load', onLoad, true);
+    return () => document.removeEventListener('load', onLoad, true);
+  }, [modelId, config.activeVariant]);
+
   const v = config.variants.find((x) => x.id === variantId) || config.variants[0];
 
   if (!v) return null;
+
+  const unmappedFileVariants = fileVariants.filter(
+    (name) => !config.variants.some((row) => row.fileVariant === name)
+  );
+
+  const handleSetFileVariant = (name: string) => {
+    onUpdateConfig((c) => ({
+      ...c,
+      variants: c.variants.map((row) => (row.id === v.id ? { ...row, fileVariant: name || null } : row)),
+    }));
+  };
+
+  const handleImportFileVariants = () => {
+    if (unmappedFileVariants.length === 0) return;
+    const palette = ['#2C55E8', '#D2622F', '#3E8B45', '#C99A18', '#7A4DD6', '#E74C3C', '#34495E'];
+    const stamp = Date.now();
+    onUpdateConfig((c) => {
+      const added: VariantItem[] = unmappedFileVariants.map((name, i) => ({
+        id: `c${stamp}_${i}`,
+        label: name.charAt(0).toUpperCase() + name.slice(1),
+        hex: palette[(c.variants.length + i) % palette.length],
+        fileVariant: name,
+        ...cloneDefaultVariantSettings(),
+      }));
+      return { ...c, variants: [...c.variants, ...added] };
+    });
+    showToast(
+      `Added ${unmappedFileVariants.length} variant${unmappedFileVariants.length === 1 ? '' : 's'} from the 3D file`
+    );
+  };
 
   // The default variant is not a separate asset — it IS the base model. Its
   // hard-coded "c1" id is shared by every model, so its 3D file must be stored
@@ -157,6 +212,11 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
       showToast('Please select a .glb or .gltf 3D file');
       return;
     }
+    const tooLarge = uploadTooLargeMessage(file, maxUploadMb);
+    if (tooLarge) {
+      showToast(tooLarge);
+      return;
+    }
 
     // Upgrade any material that only defines the archived
     // KHR_materials_pbrSpecularGlossiness extension (unsupported by current
@@ -180,6 +240,8 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
 
     saveModelFile(modelFileKey, fileForUpload);
 
+    const rawName = file.name.replace(/\.[^/.]+$/, '');
+
     onUpdateConfig((c) => ({
       ...c,
       activeVariant: v.id,
@@ -190,6 +252,13 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
             src,
             fileName: file.name,
             mb,
+            thumbnail: undefined,
+            image: undefined,
+            customImage: undefined,
+            label:
+              isDefaultVariantRow || /^Variant \d+$/.test(item.label || '') || item.label === 'Default' || !item.label
+                ? rawName
+                : item.label,
           }
           : item
       ),
@@ -197,14 +266,29 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
 
     // Replacing the default variant's model IS replacing the base model.
     if (isDefaultVariantRow && modelId) {
-      updateModel(modelId, (prev) => ({ ...prev, src, mb }));
+      updateModel(modelId, (prev) => ({
+        ...prev,
+        name: prev.name === 'Untitled' || prev.name === 'Untitled Model' || !prev.src ? rawName : prev.name,
+        src,
+        mb,
+        thumbnail: undefined,
+        customImage: undefined,
+      }));
     }
 
     showToast(`3D model uploaded for variant ${v.label}`);
   };
 
+  // Removing a variant's 3D model also clears its picture, and its name and
+  // swatch go back to the defaults. For the first variant this deletes the main
+  // model (which resets that row the same way).
   const handleRemoveVariantModel = () => {
+    if (isDefaultVariantRow && onDeleteMainModel) {
+      onDeleteMainModel();
+      return;
+    }
     deleteModelFile(modelFileKey);
+    const rowIndex = config.variants.findIndex((item) => item.id === v.id);
     onUpdateConfig((c) => ({
       ...c,
       variants: c.variants.map((item) =>
@@ -214,11 +298,17 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
             src: undefined,
             fileName: undefined,
             mb: undefined,
+            fileVariant: null,
+            label: rowIndex === 0 ? 'Default' : `Variant ${rowIndex + 1}`,
+            hex: '#E8E3D7',
+            thumbnail: undefined,
+            image: undefined,
+            customImage: undefined,
           }
           : item
       ),
     }));
-    showToast(`Removed custom 3D model from ${v.label}`);
+    showToast('3D model removed from the variant');
   };
 
   return (
@@ -234,6 +324,42 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
       </div>
 
       <div className="rp-b">
+        {/* Looks built into the 3D file */}
+        {fileVariants.length > 0 && (
+          <div className="grp">
+            <div className="gh">From the 3D file</div>
+            <label
+              htmlFor="variant-file-look"
+              style={{ display: 'block', fontSize: '11px', color: 'var(--ink-2)', marginBottom: '6px' }}
+            >
+              This file has {fileVariants.length} built-in look{fileVariants.length === 1 ? '' : 's'}. Show for this variant:
+            </label>
+            <select
+              id="variant-file-look"
+              style={{ width: '100%', marginBottom: '8px' }}
+              value={v.fileVariant || ''}
+              onChange={(e) => handleSetFileVariant(e.target.value)}
+            >
+              <option value="">File default</option>
+              {fileVariants.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+            {unmappedFileVariants.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-sec"
+                style={{ width: '100%' }}
+                onClick={handleImportFileVariants}
+              >
+                Add {unmappedFileVariants.length} variant{unmappedFileVariants.length === 1 ? '' : 's'} from file
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Variant Visual Preview & Image Management */}
         <div className="grp">
           <div className="gh" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -554,13 +680,15 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
             {config.activeVariant === v.id ? 'Active Variant' : 'Select This Variant'}
           </button>
 
-          <button
-            className="btn btn-gh"
-            style={{ width: '100%', marginTop: '6px', color: 'var(--red)' }}
-            onClick={() => onDeleteVariant(v.id)}
-          >
-            Delete variant
-          </button>
+          {!isDefaultVariantRow && (
+            <button
+              className="btn btn-gh"
+              style={{ width: '100%', marginTop: '6px', color: 'var(--red)' }}
+              onClick={() => onDeleteVariant(v.id)}
+            >
+              Delete variant
+            </button>
+          )}
         </div>
       </div>
 

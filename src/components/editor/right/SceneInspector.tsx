@@ -2,11 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { SceneConfig } from '../../../types';
 import { BoxIcon, ChevronRightIcon, ChevronDownIcon, UploadIcon, CheckCircleIcon, RotateCcwIcon } from '../../icons';
 import { ENVS, RECOMMENDED_SCENE_LOOK } from '../../../state/store';
+import { toDisplayExposure, fromDisplayExposure } from '../../../utils/sceneDefaults';
 import { Flyout } from '../../common/Flyout';
 import { EnvironmentLibraryPicker } from '../../common/EnvironmentLibraryPicker';
+import { EditableSliderValue } from '../../common/EditableSliderValue';
 import { ColorPickerPanel } from '../../common/ColorPickerPanel';
 import { applyCameraSnapshot } from '../../../utils/cameraState';
-import { isHexDark, getColorName } from '../../../utils/color';
+import { isHexDark, isGradientDark, getColorName } from '../../../utils/color';
+
+// Remembers background swatches already loaded in this session so subsequent switches are instant.
+const loadedBgSwatches = new Set<string>();
 
 interface SceneInspectorProps {
   config: SceneConfig;
@@ -177,7 +182,40 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
     'radial-gradient(circle at center, #1e1b4b 0%, #030712 100%)',
   ];
 
-  const isDefaultBg = !s.bg || s.bg === '#f4f3ef' || s.bg === '#FFFFFF' || s.bg === '#EDEDED';
+  const [loadingBgKey, setLoadingBgKey] = useState<string | null>(null);
+  const bgSelectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (bgSelectTimerRef.current !== null) {
+        window.clearTimeout(bgSelectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const applyBgWithFirstClickDelay = (bgValue: string, applyFn: () => void) => {
+    if (bgValue === loadingBgKey) return;
+    if (bgSelectTimerRef.current !== null) {
+      window.clearTimeout(bgSelectTimerRef.current);
+      bgSelectTimerRef.current = null;
+    }
+    if (loadedBgSwatches.has(bgValue)) {
+      setLoadingBgKey(null);
+      applyFn();
+      return;
+    }
+    setLoadingBgKey(bgValue);
+    bgSelectTimerRef.current = window.setTimeout(() => {
+      bgSelectTimerRef.current = null;
+      loadedBgSwatches.add(bgValue);
+      setLoadingBgKey(null);
+      applyFn();
+    }, 2000);
+  };
+
+  // A swatch the user picked (bgType 'solid') is highlighted as itself, even
+  // #EDEDED, which is also the old default background.
+  const isDefaultBg = s.bgType !== 'solid' && (!s.bg || s.bg === '#f4f3ef' || s.bg === '#FFFFFF' || s.bg === '#EDEDED');
 
   const bgPreviewStyle = (() => {
     if (currentBgMode === 'Transparent') {
@@ -228,7 +266,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           : backdropGradients[0]);
       onUpdateConfig((c) => ({
         ...c,
-        scene: { ...c.scene, bg: linearBg, bgType: 'linear' },
+        scene: { ...c.scene, bg: linearBg, bgType: 'linear', mode: isGradientDark(linearBg) ? 'dark' : 'light' },
       }));
     } else if (mode === 'Radial') {
       const radialBg = s.bg?.startsWith('radial-gradient')
@@ -238,7 +276,7 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           : backdropGradients[0].replace('linear-gradient(135deg,', 'radial-gradient(circle at center,'));
       onUpdateConfig((c) => ({
         ...c,
-        scene: { ...c.scene, bg: radialBg, bgType: 'radial' },
+        scene: { ...c.scene, bg: radialBg, bgType: 'radial', mode: isGradientDark(radialBg) ? 'dark' : 'light' },
       }));
     }
   };
@@ -313,9 +351,10 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           <div className="prow" style={{ borderBottom: 'none', padding: '10px 0' }}>
             <span className="nm">Ground plane</span>
             <button
+              aria-label="Ground plane"
               className={`tg ${s.ground ? 'on' : ''}`}
               role="switch"
-              aria-checked={s.ground}
+              aria-checked={!!s.ground}
               onClick={() =>
                 onUpdateConfig((c) => ({
                   ...c,
@@ -328,9 +367,10 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           <div className="prow" style={{ borderBottom: 'none', padding: '10px 0' }}>
             <span className="nm">Contact shadow</span>
             <button
+              aria-label="Contact shadow"
               className={`tg ${s.shadow ? 'on' : ''}`}
               role="switch"
-              aria-checked={s.shadow}
+              aria-checked={!!s.shadow}
               onClick={() =>
                 onUpdateConfig((c) => ({
                   ...c,
@@ -343,9 +383,10 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           <div className="prow" style={{ borderBottom: 'none', padding: '10px 0' }}>
             <span className="nm">Wireframe</span>
             <button
+              aria-label="Wireframe"
               className={`tg ${s.wireframe ? 'on' : ''}`}
               role="switch"
-              aria-checked={s.wireframe}
+              aria-checked={!!s.wireframe}
               onClick={() =>
                 onUpdateConfig((c) => ({
                   ...c,
@@ -358,9 +399,10 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           <div className="prow" style={{ borderBottom: '1px solid var(--line, #e2e0db)', padding: '10px 0' }}>
             <span className="nm">X-Ray</span>
             <button
+              aria-label="X-Ray"
               className={`tg ${s.xray ? 'on' : ''}`}
               role="switch"
-              aria-checked={s.xray}
+              aria-checked={!!s.xray}
               onClick={() =>
                 onUpdateConfig((c) => ({
                   ...c,
@@ -413,9 +455,21 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
                   >
                     <RotateCcwIcon size={11} />
                   </button>
-                  <span className="val" style={{ fontSize: '10px' }}>
-                    {Math.round((s.saturation ?? 1) * 100)}%
-                  </span>
+                  <EditableSliderValue
+                    ariaLabel="Saturation value"
+                    value={Math.round((s.saturation ?? 1) * 100)}
+                    min={0}
+                    max={200}
+                    step={5}
+                    suffix="%"
+                    style={{ fontSize: '10px' }}
+                    onChange={(v) =>
+                      onUpdateConfig((c) => ({
+                        ...c,
+                        scene: { ...c.scene, saturation: v / 100 },
+                      }))
+                    }
+                  />
                 </>
               )}
               <span
@@ -494,9 +548,21 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
                   >
                     <RotateCcwIcon size={11} />
                   </button>
-                  <span className="val" style={{ fontSize: '10px' }}>
-                    {s.explode ?? 0}%
-                  </span>
+                  <EditableSliderValue
+                    ariaLabel="Explode value"
+                    value={s.explode ?? 0}
+                    min={0}
+                    max={100}
+                    step={1}
+                    suffix="%"
+                    style={{ fontSize: '10px' }}
+                    onChange={(v) =>
+                      onUpdateConfig((c) => ({
+                        ...c,
+                        scene: { ...c.scene, explode: v },
+                      }))
+                    }
+                  />
                 </>
               )}
               <span
@@ -788,27 +854,55 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
             <div>
               <div className="row">
                 <span className="lbl">Exposure</span>
-                <span className="val">{s.exposure.toFixed(2)}</span>
+                <EditableSliderValue
+                  ariaLabel="Exposure value"
+                  value={toDisplayExposure(s.exposure)}
+                  min={0.2}
+                  max={2}
+                  step={0.01}
+                  decimals={2}
+                  onChange={(v) =>
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      scene: { ...c.scene, exposure: fromDisplayExposure(v) },
+                    }))
+                  }
+                />
               </div>
               <input
+                aria-label="Exposure"
                 type="range"
                 min="0.2"
                 max="2"
                 step="0.01"
-                value={s.exposure}
+                value={toDisplayExposure(s.exposure)}
                 onChange={(e) =>
                   onUpdateConfig((c) => ({
                     ...c,
-                    scene: { ...c.scene, exposure: Number(e.target.value) },
+                    scene: { ...c.scene, exposure: fromDisplayExposure(Number(e.target.value)) },
                   }))
                 }
               />
 
               <div className="row" style={{ marginTop: '10px' }}>
                 <span className="lbl">Turntable</span>
-                <span className="val">{s.turntable}°</span>
+                <EditableSliderValue
+                  ariaLabel="Turntable value"
+                  value={s.turntable}
+                  min={0}
+                  max={360}
+                  step={1}
+                  suffix="°"
+                  onChange={(v) =>
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      scene: { ...c.scene, turntable: v },
+                    }))
+                  }
+                />
               </div>
               <input
+                aria-label="Turntable"
                 type="range"
                 min="0"
                 max="360"
@@ -823,9 +917,23 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
 
               <div className="row" style={{ marginTop: '10px' }}>
                 <span className="lbl">Shadow intensity</span>
-                <span className="val">{(s.shadowIntensity ?? 1.0).toFixed(2)}</span>
+                <EditableSliderValue
+                  ariaLabel="Shadow intensity value"
+                  value={s.shadowIntensity ?? 1.0}
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  decimals={2}
+                  onChange={(v) =>
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      scene: { ...c.scene, shadowIntensity: v },
+                    }))
+                  }
+                />
               </div>
               <input
+                aria-label="Shadow intensity"
                 type="range"
                 min="0"
                 max="2"
@@ -841,9 +949,23 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
 
               <div className="row" style={{ marginTop: '10px' }}>
                 <span className="lbl">Shadow softness</span>
-                <span className="val">{s.softness.toFixed(2)}</span>
+                <EditableSliderValue
+                  ariaLabel="Shadow softness value"
+                  value={s.softness}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  decimals={2}
+                  onChange={(v) =>
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      scene: { ...c.scene, softness: v },
+                    }))
+                  }
+                />
               </div>
               <input
+                aria-label="Shadow softness"
                 type="range"
                 min="0"
                 max="1"
@@ -876,25 +998,36 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
           <div className="bg-swatch-grid">
             {backdropColors.map((color) => {
               const isSelected = isDefaultBg ? color === '#FFFFFF' : s.bg === color;
+              const isLoading = loadingBgKey === color;
               return (
                 <button
                   key={color}
                   type="button"
-                  className={`bg-swatch ${isSelected ? 'on' : ''}`}
+                  className={`bg-swatch ${isSelected ? 'on' : ''} ${isLoading ? 'loading' : ''}`}
                   style={{ background: color }}
                   title={getColorName(color)}
-                  onClick={() => {
-                    onUpdateConfig((c) => ({
-                      ...c,
-                      scene: {
-                        ...c.scene,
-                        bg: color,
-                        bgType: 'solid',
-                        mode: isHexDark(color) ? 'dark' : 'light',
-                      },
-                    }));
-                  }}
-                />
+                  aria-busy={isLoading}
+                  onClick={() =>
+                    applyBgWithFirstClickDelay(color, () =>
+                      onUpdateConfig((c) => ({
+                        ...c,
+                        scene: {
+                          ...c.scene,
+                          bg: color,
+                          bgType: 'solid',
+                          mode: isHexDark(color) ? 'dark' : 'light',
+                        },
+                      }))
+                    )
+                  }
+                >
+                  {isLoading && (
+                    <svg className="bg-swatch-progress-ring" viewBox="0 0 100 54" preserveAspectRatio="none" aria-hidden="true">
+                      <rect className="bg-swatch-progress-track" x="2" y="2" width="96" height="50" rx="8" ry="8" />
+                      <rect className="bg-swatch-progress-fill" x="2" y="2" width="96" height="50" rx="8" ry="8" pathLength={100} />
+                    </svg>
+                  )}
+                </button>
               );
             })}
           </div>
@@ -906,25 +1039,37 @@ export const SceneInspector: React.FC<SceneInspectorProps> = ({ config, onUpdate
                 ? gradient.replace('linear-gradient(135deg,', 'radial-gradient(circle at center,')
                 : gradient;
               const isSelected = s.bg === appliedBg;
+              const isLoading = loadingBgKey === appliedBg;
               const gradName = getGradientName(gradient, currentBgMode === 'Radial' ? 'Radial' : 'Linear');
               return (
                 <button
                   key={gradient}
                   type="button"
-                  className={`bg-swatch ${isSelected ? 'on' : ''}`}
+                  className={`bg-swatch ${isSelected ? 'on' : ''} ${isLoading ? 'loading' : ''}`}
                   style={{ background: appliedBg }}
                   title={gradName}
-                  onClick={() => {
-                    onUpdateConfig((c) => ({
-                      ...c,
-                      scene: {
-                        ...c.scene,
-                        bg: appliedBg,
-                        bgType: currentBgMode === 'Radial' ? 'radial' : 'linear',
-                      },
-                    }));
-                  }}
-                />
+                  aria-busy={isLoading}
+                  onClick={() =>
+                    applyBgWithFirstClickDelay(appliedBg, () =>
+                      onUpdateConfig((c) => ({
+                        ...c,
+                        scene: {
+                          ...c.scene,
+                          bg: appliedBg,
+                          bgType: currentBgMode === 'Radial' ? 'radial' : 'linear',
+                          mode: isGradientDark(appliedBg) ? 'dark' : 'light',
+                        },
+                      }))
+                    )
+                  }
+                >
+                  {isLoading && (
+                    <svg className="bg-swatch-progress-ring" viewBox="0 0 100 54" preserveAspectRatio="none" aria-hidden="true">
+                      <rect className="bg-swatch-progress-track" x="2" y="2" width="96" height="50" rx="8" ry="8" />
+                      <rect className="bg-swatch-progress-fill" x="2" y="2" width="96" height="50" rx="8" ry="8" pathLength={100} />
+                    </svg>
+                  )}
+                </button>
               );
             })}
           </div>

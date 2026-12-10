@@ -112,7 +112,10 @@ export const AxisGizmo: React.FC<AxisGizmoProps> = ({ getViewer, onSnap }) => {
       mv?.addEventListener('camera-change', onChange);
       mv?.addEventListener('load', onLoad);
       onChange();
+      // A new viewer with nothing loaded yet (or an empty one after the model
+      // was deleted) must not keep showing the old model's counts.
       if (mv?.loaded) onLoad();
+      else setStats(null);
     };
     attach();
     const poll = window.setInterval(attach, 1000);

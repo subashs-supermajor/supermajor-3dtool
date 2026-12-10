@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { SceneConfig, ModelItem, ProjectItem } from '../../../types';
 import { BoxIcon } from '../../icons';
 import { useStore } from '../../../state/store';
+import { getPublicPath } from '../../../utils/slugify';
 
 interface ArInspectorProps {
   config: SceneConfig;
@@ -18,11 +19,13 @@ export const ArInspector: React.FC<ArInspectorProps> = ({ config, onUpdateConfig
   const targetProject = project || (projects || []).find((p) => p.id === projectId);
 
   const cleanPath = targetProject?.ownerUsername && targetProject?.projectSlug
-    ? `/${targetProject.ownerUsername}/${targetProject.projectSlug}`
+    ? getPublicPath(targetProject.ownerUsername, targetProject.projectSlug, model?.publicSlug)
     : (targetProject?.publicUrl?.startsWith('/') ? targetProject.publicUrl : `/e/${projectId}`);
-  const publicUrl = targetProject?.publicUrl?.startsWith('http')
-    ? targetProject.publicUrl
-    : `${window.location.origin}${cleanPath}`;
+  const publicUrl = targetProject?.ownerUsername && targetProject?.projectSlug
+    ? `${window.location.origin}${cleanPath}`
+    : targetProject?.publicUrl?.startsWith('http')
+      ? targetProject.publicUrl
+      : `${window.location.origin}${cleanPath}`;
 
   const arParam = config.activeVariant ? `?variant=${encodeURIComponent(config.activeVariant)}&mode=ar` : '?mode=ar';
   const projectArUrl = `${publicUrl}${arParam}`;

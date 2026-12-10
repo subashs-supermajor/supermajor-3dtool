@@ -1,0 +1,1371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>AR </title>
+  <!--
+    AR page for Android phones, where the AR QR code leads. Served on https
+    (the site bucket's https address, or next to the model files under
+    localhost: npm run s3:ar-page): Chrome only offers in-page AR (WebXR, run
+    by Google Play Services for AR) on https pages, and the site itself is
+    plain http. This is how other 3D/AR sites open AR on Android; Google's
+    separate AR viewer app is only the fallback.
+
+    Looks like the published product page (published-product.css).
+
+    ?file=  model (.glb), here or in the files bucket   ?back= product page
+    ?t=     product name     ?d= size ("22.6 × 49.5 × 38.2 cm")     ?w=1 wall
+    ?o=     starting view, as the product page ("28deg 74deg auto")
+    ?product= product page for iPhones and computers (AR Quick Look)
+
+    Floor models open AR with a fit check (SmFitAr below, three.js on WebXR):
+    the phone finds the floor, the shopper taps where the model goes, and the
+    space there is measured with the phone's depth sensor (ARCore Depth). The
+    model only appears where it fits; elsewhere a red box says what is in the
+    way ("Too tall by 4 cm"). Phones without depth measure the gap by tapping
+    its edges. Wall models (?w=1) keep model-viewer's AR.
+  -->
+  <!-- The import map comes before any module script (model-viewer's included). -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.183.2/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.183.2/examples/jsm/"
+      }
+    }
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+  <style>
+    :root {
+      --ink: #16150f;
+      --ink-2: #57534a;
+      --line: #e2ddd2;
+      --on-ink: #fff;
+      --vh: 100vh;
+    }
+    @supports (height: 100dvh) {
+      :root { --vh: 100dvh; }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; }
+    body {
+      min-height: var(--vh);
+      display: flex;
+      flex-direction: column;
+      padding: calc(16px + env(safe-area-inset-top, 0px)) 22px calc(14px + env(safe-area-inset-bottom, 0px));
+      /* The product page's studio backdrop. */
+      background: radial-gradient(130% 100% at 50% 38%, #ffffff 0%, #ffffff 52%, #f3f3f3 82%, #ebebeb 100%) fixed;
+      color: var(--ink);
+      font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    header { margin-top: 28px; }
+    .eyebrow { margin: 0; font-size: 13px; color: var(--ink-2); }
+    h1 {
+      margin: 10px 0 8px;
+      font-size: 22px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+    .meta { margin: 0; font-size: 13px; color: var(--ink-2); }
+    main {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 320px;
+      margin: 8px -22px 0;
+    }
+    model-viewer {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      --poster-color: transparent;
+    }
+    /* Loading: covers and blurs the whole screen until the model is shown. */
+    .loading {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(244, 243, 239, 0.62);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+    }
+    .loading__spinner {
+      width: 28px;
+      height: 28px;
+      margin-bottom: 20px;
+      border-radius: 50%;
+      border: 2px solid var(--line);
+      border-top-color: var(--ink);
+      animation: spin 0.9s linear infinite;
+    }
+    .loading__title { margin: 0 0 6px; font-size: 16px; font-weight: 500; letter-spacing: -0.01em; }
+    .loading__text { margin: 0; max-width: 300px; font-size: 13px; line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+    .loading__bar {
+      position: relative;
+      display: block;
+      width: 160px;
+      height: 2px;
+      margin-top: 22px;
+      border-radius: 999px;
+      background: var(--line);
+      overflow: hidden;
+    }
+    .loading__bar > span {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 8%;
+      border-radius: 999px;
+      background: var(--ink);
+      transition: width 0.22s ease-out;
+    }
+    .loading__pct { margin: 10px 0 0; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+    .hint {
+      margin: 6px 0 20px;
+      text-align: center;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--ink-2);
+    }
+    .cta {
+      width: 100%;
+      height: 54px;
+      border-radius: 999px;
+      border: 0;
+      background: var(--ink);
+      color: var(--on-ink);
+      font: inherit;
+      font-size: 16px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* Model size during AR, shown over the camera view (WebXR DOM overlay). */
+    .ar-scale {
+      position: absolute;
+      top: calc(16px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.6);
+      color: #fff;
+      font: 600 15px/1.2 Inter, system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+    .cta:active { transform: scale(0.985); }
+    .cta:disabled { opacity: 0.45; cursor: default; }
+    .cta:focus-visible { outline: 2px solid #4b7bec; outline-offset: 2px; }
+    .footer { margin: 16px 0 0; text-align: center; font-size: 11.5px; color: var(--ink-2); }
+    .footer a { color: inherit; }
+    .error { margin: 0; padding: 40px 0; text-align: center; font-size: 14px; color: var(--ink-2); }
+    /* Fit check AR: shown over the camera view (WebXR DOM overlay). */
+    .xr {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: transparent;
+      color: #fff;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    /* Only shown over the camera, not over the page while AR is starting. */
+    .xr:not(:xr-overlay) { visibility: hidden; }
+    .xr-close {
+      position: absolute;
+      top: calc(14px + env(safe-area-inset-top, 0px));
+      left: 16px;
+      width: 40px;
+      height: 40px;
+      border: 0;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.45);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .xr-badge {
+      position: absolute;
+      top: calc(18px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 14px;
+      border: 0;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.55);
+      color: #fff;
+      font: 600 14px/1.2 Inter, system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    .xr-label {
+      position: absolute;
+      left: 0;
+      top: 0;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #fff;
+      color: var(--ink);
+      font: 600 13px/1.2 Inter, system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      pointer-events: none;
+      will-change: transform;
+    }
+    .xr-bottom {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 0 16px calc(18px + env(safe-area-inset-bottom, 0px));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .xr-bottom > * { pointer-events: auto; }
+    .xr-pill {
+      margin: 0;
+      max-width: 340px;
+      padding: 10px 16px;
+      border-radius: 18px;
+      background: rgba(22, 21, 15, 0.72);
+      font-size: 14px;
+      line-height: 1.35;
+      text-align: center;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .xr-pill__dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #fff; }
+    .xr-pill[data-tone="ok"] .xr-pill__dot { background: #22c55e; }
+    .xr-pill[data-tone="warn"] .xr-pill__dot { background: #f59e0b; }
+    .xr-pill[data-tone="busy"] .xr-pill__dot {
+      background: transparent;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #fff;
+      animation: spin 0.9s linear infinite;
+    }
+    .xr-tools { display: flex; gap: 10px; }
+    .xr-tool {
+      height: 44px;
+      padding: 0 18px;
+      border: 0;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.92);
+      color: var(--ink);
+      font: 500 14px Inter, system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .xr-sheet {
+      width: 100%;
+      max-width: 420px;
+      padding: 18px 18px 14px;
+      border-radius: 20px;
+      background: #fff;
+      color: var(--ink);
+      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+    }
+    .xr-sheet__head { display: flex; align-items: center; gap: 10px; }
+    .xr-sheet__icon {
+      flex: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #fde8e8;
+      color: #dc2626;
+      font: 700 14px/24px Inter, system-ui, sans-serif;
+      text-align: center;
+    }
+    .xr-sheet[data-tone="warn"] .xr-sheet__icon { background: #fef3c7; color: #b45309; }
+    .xr-sheet[data-tone="info"] .xr-sheet__icon { background: #eef2ff; color: #4338ca; }
+    .xr-sheet h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+    .xr-sheet p { margin: 8px 0 14px; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+    .xr-btn {
+      width: 100%;
+      height: 48px;
+      border-radius: 999px;
+      border: 0;
+      font: 500 15px Inter, system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .xr-btn--dark { background: var(--ink); color: #fff; }
+    .xr-btn--ghost { margin-top: 4px; background: transparent; color: var(--ink); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .xr-pill[data-tone="busy"] .xr-pill__dot { animation: none; }
+      .loading__spinner { animation: none; }
+      .cta, .loading__bar > span { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="eyebrow">Place in your room</p>
+    <h1 id="title">3D model</h1>
+    <p id="meta" class="meta" hidden></p>
+  </header>
+  <main id="stage">
+    <div id="loading" class="loading" role="status" aria-live="polite">
+      <span class="loading__spinner" aria-hidden="true"></span>
+      <p class="loading__title">Loading…</p>
+      <p id="loading-name" class="loading__text">3D model</p>
+      <span class="loading__bar" aria-hidden="true"><span id="loading-bar"></span></span>
+      <p id="loading-pct" class="loading__pct" hidden></p>
+    </div>
+  </main>
+  <p id="hint" class="hint" role="status">Drag to turn. Pinch to zoom.</p>
+  <button id="ar" class="cta" type="button" disabled>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 9V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v3"/><path d="M3 16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-4 0v1.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V11a2 2 0 0 0-4 0z"/><path d="M5 18v2"/><path d="M19 18v2"/></svg>
+    View in your room
+  </button>
+  <a id="chrome" class="cta" hidden>Open in Chrome</a>
+  <p class="footer">Powered by Super Major</p>
+  <div id="xr" class="xr" hidden>
+    <button id="xr-close" class="xr-close" type="button" aria-label="Close AR">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <button id="xr-scale" class="xr-badge" type="button" hidden aria-label="Back to true size">100%</button>
+    <div id="xr-label" class="xr-label" hidden></div>
+    <div class="xr-bottom">
+      <p id="xr-pill" class="xr-pill" role="status" aria-live="polite"><span class="xr-pill__dot" aria-hidden="true"></span><span id="xr-pill-text"></span></p>
+      <div id="xr-tools" class="xr-tools" hidden>
+        <button id="xr-tool-a" class="xr-tool" type="button"></button>
+        <button id="xr-tool-b" class="xr-tool" type="button"></button>
+      </div>
+      <div id="xr-sheet" class="xr-sheet" role="alertdialog" aria-labelledby="xr-sheet-title" hidden>
+        <div class="xr-sheet__head"><span class="xr-sheet__icon" aria-hidden="true">!</span><h2 id="xr-sheet-title"></h2></div>
+        <p id="xr-sheet-text"></p>
+        <button id="xr-sheet-primary" class="xr-btn xr-btn--dark" type="button"></button>
+        <button id="xr-sheet-secondary" class="xr-btn xr-btn--ghost" type="button"></button>
+      </div>
+    </div>
+  </div>
+  <script>
+    // Fit check AR for floor models (see the note at the top). preload(file)
+    // loads three.js and the model; start(opts) must run inside the tap that
+    // opens AR, and returns false when AR can't start this way.
+    window.SmFitAr = (function () {
+      var FLOOR_TOL = 0.05;   // depth points this close to the floor are floor
+      var TOL = 0.015;        // depth points this close to the box's sides don't count
+      var TIGHT = 0.03;       // less space than this: "measure to be sure"
+      var C_WHITE = 0xffffff, C_GREEN = 0x22c55e, C_RED = 0xef4444;
+
+      var ui = {
+        root: document.getElementById('xr'),
+        close: document.getElementById('xr-close'),
+        scale: document.getElementById('xr-scale'),
+        label: document.getElementById('xr-label'),
+        pill: document.getElementById('xr-pill'),
+        pillText: document.getElementById('xr-pill-text'),
+        tools: document.getElementById('xr-tools'),
+        toolA: document.getElementById('xr-tool-a'),
+        toolB: document.getElementById('xr-tool-b'),
+        sheet: document.getElementById('xr-sheet'),
+        sheetTitle: document.getElementById('xr-sheet-title'),
+        sheetText: document.getElementById('xr-sheet-text'),
+        primary: document.getElementById('xr-sheet-primary'),
+        secondary: document.getElementById('xr-sheet-secondary'),
+      };
+
+      var T = null, renderer = null, scene = null, camera = null;
+      var pivot = null, frame = null, reticle = null, markA = null, markB = null, line = null;
+      var size = null;            // model size at 100%, in metres
+      var loading = null, ready = false;
+      var opts = {}, session = null, hitSource = null, hasDepth = false;
+      var state = 'off';
+      var place = { pos: null, yaw: 0, scale: 1 };
+      var floorY = 0, hit = null, hitFound = false;
+      var projM, invProj, viewM, viewInv, camPos, haveView = false;
+      var boxM, boxInv, tmpV, tmpV2, tmpQ;
+      var check = null, measure = null, fadeTimer = 0, actions = {};
+
+      var cm = function (m) { return Math.max(1, Math.round(m * 100)); };
+      var name = function (first) { return opts.title || (first ? 'The model' : 'the model'); };
+      var dims = function () { return { w: size.x * place.scale, h: size.y * place.scale, d: size.z * place.scale }; };
+
+      var preload = function (file) {
+        if (loading) return loading;
+        loading = Promise.all([
+          import('three'),
+          import('three/addons/loaders/GLTFLoader.js'),
+          import('three/addons/loaders/DRACOLoader.js'),
+          import('three/addons/loaders/KTX2Loader.js'),
+          import('three/addons/libs/meshopt_decoder.module.js'),
+          import('three/addons/environments/RoomEnvironment.js'),
+        ]).then(function (m) {
+          T = m[0];
+          renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+          renderer.xr.enabled = true;
+          renderer.xr.setReferenceSpaceType('local');
+          renderer.shadowMap.enabled = true;
+          renderer.shadowMap.type = T.PCFSoftShadowMap;
+          renderer.toneMapping = T.NeutralToneMapping;
+          scene = new T.Scene();
+          scene.environment = new T.PMREMGenerator(renderer).fromScene(new m[5].RoomEnvironment(), 0.04).texture;
+          camera = new T.PerspectiveCamera();
+          var loader = new m[1].GLTFLoader();
+          var draco = new m[2].DRACOLoader();
+          draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+          loader.setDRACOLoader(draco);
+          loader.setKTX2Loader(new m[3].KTX2Loader().setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.183.2/examples/jsm/libs/basis/').detectSupport(renderer));
+          loader.setMeshoptDecoder(m[4].MeshoptDecoder);
+          return loader.loadAsync(file);
+        }).then(function (gltf) {
+          var root = gltf.scene || gltf.scenes[0];
+          root.updateMatrixWorld(true);
+          var box = new T.Box3().setFromObject(root);
+          if (box.isEmpty()) throw new Error('Empty model');
+          size = box.getSize(new T.Vector3());
+          var center = box.getCenter(new T.Vector3());
+          root.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+          build(root, center, box.min.y);
+          ready = true;
+        });
+        return loading;
+      };
+
+      // The model stands on its pivot (bottom centre, on the floor); the fit
+      // box, reticle and measuring marks are drawn in metres around it.
+      var build = function (root, center, minY) {
+        projM = new T.Matrix4(); invProj = new T.Matrix4(); viewM = new T.Matrix4(); viewInv = new T.Matrix4();
+        boxM = new T.Matrix4(); boxInv = new T.Matrix4();
+        camPos = new T.Vector3(); tmpV = new T.Vector3(); tmpV2 = new T.Vector3(); tmpQ = new T.Quaternion();
+        place.pos = new T.Vector3();
+
+        var content = new T.Group();
+        content.add(root);
+        content.position.set(-center.x, -minY, -center.z);
+        pivot = new T.Group();
+        pivot.add(content);
+        var span = Math.max(size.x, size.z, 0.2);
+        var shadow = new T.Mesh(new T.PlaneGeometry(span * 3, span * 3), new T.ShadowMaterial({ opacity: 0.3 }));
+        shadow.rotation.x = -Math.PI / 2;
+        shadow.position.y = 0.001;
+        shadow.receiveShadow = true;
+        pivot.add(shadow);
+        var sun = new T.DirectionalLight(0xffffff, 1.6);
+        sun.position.set(span * 0.6, Math.max(size.y, 0.5) * 2.5, span * 0.8);
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(1024, 1024);
+        var r = Math.max(span, size.y) * 2.5;
+        sun.shadow.camera.left = sun.shadow.camera.bottom = -r;
+        sun.shadow.camera.right = sun.shadow.camera.top = r;
+        sun.shadow.camera.near = 0.01;
+        sun.shadow.camera.far = r * 4;
+        sun.shadow.bias = -0.0005;
+        pivot.add(sun);
+        pivot.add(sun.target);
+        pivot.visible = false;
+        scene.add(pivot);
+        scene.add(new T.HemisphereLight(0xffffff, 0x8a8a8a, 0.6));
+
+        frame = makeFrame();
+        scene.add(frame.group);
+
+        var ringMat = new T.MeshBasicMaterial({ color: C_WHITE, transparent: true, opacity: 0.95, depthTest: false });
+        reticle = new T.Mesh(new T.RingGeometry(0.05, 0.065, 40).rotateX(-Math.PI / 2), ringMat);
+        reticle.renderOrder = 3;
+        reticle.visible = false;
+        scene.add(reticle);
+        var dot = new T.CircleGeometry(0.018, 24).rotateX(-Math.PI / 2);
+        markA = new T.Mesh(dot, ringMat);
+        markB = new T.Mesh(dot, ringMat);
+        line = new T.Mesh(new T.BoxGeometry(1, 0.004, 0.01), ringMat);
+        [markA, markB, line].forEach(function (o) { o.visible = false; o.renderOrder = 3; scene.add(o); });
+      };
+
+      // The box the model takes up: 12 edges, faint faces, and red stripes
+      // over the part that doesn't fit.
+      var makeFrame = function () {
+        var group = new T.Group();
+        var unit = new T.BoxGeometry(1, 1, 1);
+        var edgeMat = new T.MeshBasicMaterial({ color: C_WHITE, transparent: true, opacity: 0.95 });
+        var faceMat = new T.MeshBasicMaterial({ color: C_WHITE, transparent: true, opacity: 0.08, depthWrite: false, side: T.DoubleSide });
+        var c = document.createElement('canvas');
+        c.width = c.height = 64;
+        var g = c.getContext('2d');
+        g.strokeStyle = 'rgba(239, 68, 68, 0.9)';
+        g.lineWidth = 10;
+        for (var i = -64; i <= 128; i += 32) { g.beginPath(); g.moveTo(i, 64); g.lineTo(i + 64, 0); g.stroke(); }
+        var stripes = new T.CanvasTexture(c);
+        stripes.wrapS = stripes.wrapT = T.RepeatWrapping;
+        stripes.colorSpace = T.SRGBColorSpace;
+        var bandMat = new T.MeshBasicMaterial({ map: stripes, transparent: true, depthWrite: false, side: T.DoubleSide });
+        var edges = [];
+        for (var e = 0; e < 12; e++) { var m = new T.Mesh(unit, edgeMat); edges.push(m); group.add(m); }
+        var faces = new T.Mesh(unit, faceMat);
+        group.add(faces);
+        var bands = [];
+        for (var b = 0; b < 5; b++) { var band = new T.Mesh(unit, bandMat); band.visible = false; bands.push(band); group.add(band); }
+        group.visible = false;
+        return { group: group, edges: edges, faces: faces, bands: bands, edgeMat: edgeMat, faceMat: faceMat, stripes: stripes };
+      };
+
+      var setFrame = function (color, faceOpacity, overruns) {
+        var d = dims(), hw = d.w / 2, hd = d.d / 2, t = 0.006;
+        var i = 0, s, x, y, z;
+        for (s = 0; s < 4; s++) {
+          y = s & 1 ? d.h : 0; z = s & 2 ? hd : -hd;
+          frame.edges[i].scale.set(d.w + t, t, t); frame.edges[i++].position.set(0, y, z);
+          x = s & 1 ? hw : -hw;
+          frame.edges[i].scale.set(t, d.h + t, t); frame.edges[i++].position.set(x, d.h / 2, z);
+          frame.edges[i].scale.set(t, t, d.d + t); frame.edges[i++].position.set(x, y, 0);
+        }
+        frame.faces.scale.set(d.w, d.h, d.d);
+        frame.faces.position.set(0, d.h / 2, 0);
+        frame.edgeMat.color.setHex(color);
+        frame.faceMat.color.setHex(color);
+        frame.faceMat.opacity = faceOpacity;
+        frame.bands.forEach(function (b) { b.visible = false; });
+        (overruns || []).forEach(function (o, n) {
+          var b = frame.bands[n], a;
+          if (!b) return;
+          if (o.side === 'top') { a = Math.min(o.amount, d.h); b.scale.set(d.w, a, d.d); b.position.set(0, d.h - a / 2, 0); }
+          else if (o.side === 'left' || o.side === 'right') { a = Math.min(o.amount, d.w); b.scale.set(a, d.h, d.d); b.position.set((o.side === 'left' ? -1 : 1) * (hw - a / 2), d.h / 2, 0); }
+          else { a = Math.min(o.amount, d.d); b.scale.set(d.w, d.h, a); b.position.set(0, d.h / 2, (o.side === 'back' ? -1 : 1) * (hd - a / 2)); }
+          b.visible = true;
+        });
+        frame.stripes.repeat.set(4, 4);
+      };
+
+      var applyPlacement = function () {
+        pivot.position.copy(place.pos);
+        pivot.rotation.set(0, place.yaw, 0);
+        pivot.scale.setScalar(place.scale);
+        frame.group.position.copy(place.pos);
+        frame.group.rotation.set(0, place.yaw, 0);
+      };
+      // Turns the model's front towards the phone.
+      var faceYaw = function (p) { return Math.atan2(camPos.x - p.x, camPos.z - p.z); };
+
+      // ---- UI ----
+      var setPill = function (text, tone) {
+        ui.pill.hidden = !text;
+        ui.pillText.textContent = text || '';
+        ui.pill.dataset.tone = tone || '';
+      };
+      var setTools = function (a, b) {
+        ui.tools.hidden = !a && !b;
+        ui.toolA.hidden = !a; ui.toolB.hidden = !b;
+        if (a) { ui.toolA.textContent = a.label; actions.toolA = a.run; }
+        if (b) { ui.toolB.textContent = b.label; actions.toolB = b.run; }
+      };
+      var showSheet = function (tone, title, text, primary, secondary) {
+        ui.sheet.dataset.tone = tone;
+        ui.sheet.querySelector('.xr-sheet__icon').textContent = tone === 'info' ? 'i' : '!';
+        ui.sheetTitle.textContent = title;
+        ui.sheetText.textContent = text;
+        ui.primary.textContent = primary.label; actions.primary = primary.run;
+        ui.secondary.hidden = !secondary;
+        if (secondary) { ui.secondary.textContent = secondary.label; actions.secondary = secondary.run; }
+        ui.sheet.hidden = false;
+        setPill('');
+        setTools(null, null);
+      };
+      var hideSheet = function () { ui.sheet.hidden = true; };
+      var showScale = function (on) {
+        ui.scale.hidden = !on;
+        if (on) ui.scale.textContent = Math.round(place.scale * 100) + '%';
+      };
+      var buzz = function () { try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {} };
+
+      // ---- Flow ----
+      var setState = function (s) {
+        state = s;
+        clearTimeout(fadeTimer);
+        hideSheet();
+        ui.label.hidden = true;
+        reticle.visible = markA.visible = markB.visible = line.visible = false;
+        if (s === 'scan') {
+          pivot.visible = frame.group.visible = false;
+          showScale(false);
+          setTools(null, null);
+          setPill('Move your phone slowly across the floor');
+        } else if (s === 'choose') {
+          pivot.visible = false;
+          showScale(false);
+          setTools(null, null);
+          setFrame(C_WHITE, 0.08);
+        }
+      };
+
+      var beginCheck = function (extra) {
+        extra = extra || {};
+        state = 'checking';
+        clearTimeout(fadeTimer);
+        hideSheet();
+        reticle.visible = false;
+        if (!extra.keepModel) pivot.visible = false;
+        applyPlacement();
+        setFrame(C_WHITE, 0.1);
+        frame.group.visible = true;
+        setTools(null, null);
+        showScale(false);
+        setPill('Checking the space…', 'busy');
+        check = {
+          start: performance.now(), frames: 0, valid: 0, misses: 0,
+          groups: { top: [], left: [], right: [], front: [], back: [] },
+          head: [], side: [],
+          measuredWidth: extra.measuredWidth, nudged: !!extra.nudged, keepModel: !!extra.keepModel,
+        };
+      };
+
+      var classify = function (L, hw, hd, h) {
+        var y = L.y;
+        if (y < FLOOR_TOL) return;
+        var ax = Math.abs(L.x), az = Math.abs(L.z);
+        var inZ = az < hd - TOL;
+        if (ax < hw - TOL && inZ) {
+          if (y < h - TOL) {
+            var top = h - y, left = L.x + hw, right = hw - L.x, front = hd - L.z, back = L.z + hd;
+            var m = Math.min(top, left, right, front, back), g = check.groups;
+            (m === top ? g.top : m === left ? g.left : m === right ? g.right : m === front ? g.front : g.back).push(m);
+          } else if (y - h < 0.5) check.head.push(Math.max(0, y - h));
+        } else if (inZ && y < h - TOL && ax < hw + 0.3) check.side.push(Math.max(0, ax - hw));
+      };
+
+      // One frame of the phone's depth map, around the box: each point is
+      // turned into the box's own coordinates and sorted into what is inside
+      // it (in the way) and what is just above or beside it (the spare room).
+      var sampleDepth = function (xrFrame, view) {
+        var info = null;
+        try { info = xrFrame.getDepthInformation(view); } catch (e) { info = null; }
+        if (!info || !info.width) { check.misses++; return; }
+        check.frames++;
+        var d = dims(), hw = d.w / 2, hd = d.d / 2;
+        boxM.makeRotationY(place.yaw).setPosition(place.pos);
+        boxInv.copy(boxM).invert();
+        var u0 = 1, v0 = 1, u1 = 0, v1 = 0, behind = false, i, a, b;
+        for (i = 0; i < 8; i++) {
+          tmpV.set(i & 1 ? hw + 0.3 : -hw - 0.3, i & 2 ? d.h + 0.3 : 0, i & 4 ? hd + 0.3 : -hd - 0.3).applyMatrix4(boxM).applyMatrix4(viewInv);
+          if (tmpV.z > -0.05) { behind = true; break; }
+          tmpV.applyMatrix4(projM);
+          var u = (tmpV.x + 1) / 2, v = (1 - tmpV.y) / 2;
+          u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+        }
+        if (behind) { u0 = v0 = 0; u1 = v1 = 1; }
+        u0 = Math.max(u0, 0.001); v0 = Math.max(v0, 0.001); u1 = Math.min(u1, 0.999); v1 = Math.min(v1, 0.999);
+        if (u1 <= u0 || v1 <= v0) return;
+        var N = 40;
+        for (a = 0; a < N; a++) {
+          for (b = 0; b < N; b++) {
+            var su = u0 + (u1 - u0) * (a + 0.5) / N, sv = v0 + (v1 - v0) * (b + 0.5) / N, z;
+            try { z = info.getDepthInMeters(su, sv); } catch (e) { continue; }
+            if (!(z > 0.15 && z < 6)) continue;
+            check.valid++;
+            tmpV.set(su * 2 - 1, 1 - sv * 2, -1).applyMatrix4(invProj);
+            tmpV.multiplyScalar(z / -tmpV.z).applyMatrix4(viewM).applyMatrix4(boxInv);
+            classify(tmpV, hw, hd, d.h);
+          }
+        }
+      };
+
+      var pct = function (arr, p) {
+        if (!arr.length) return 0;
+        arr.sort(function (x, y) { return x - y; });
+        return arr[Math.min(arr.length - 1, Math.floor(p * arr.length))];
+      };
+
+      var analyse = function () {
+        var g = check.groups, d = dims(), k, total = 0, best = null, amt = {}, bands = [];
+        var measuredFits = check.measuredWidth != null && check.measuredWidth >= d.w;
+        if (measuredFits) { g.left = []; g.right = []; }
+        for (k in g) { total += g[k].length; if (!best || g[k].length > g[best].length) best = k; }
+        if (total >= Math.max(40, check.valid * 0.004)) {
+          for (k in g) {
+            if (k === best || g[k].length >= Math.max(12, total * 0.2)) {
+              amt[k] = pct(g[k], 0.8);
+              bands.push({ side: k, amount: amt[k] });
+            }
+          }
+          var axis = best === 'top' ? 'tall' : best === 'left' || best === 'right' ? 'wide' : 'deep';
+          var amount = axis === 'tall' ? amt.top : axis === 'wide' ? (amt.left || 0) + (amt.right || 0) : (amt.front || 0) + (amt.back || 0);
+          var dim = axis === 'tall' ? d.h : axis === 'wide' ? d.w : d.d;
+          return {
+            fits: false, best: best, amount: amount, dim: dim, bands: bands,
+            axis: amount > dim * 0.35 ? 'blocked' : axis,
+          };
+        }
+        var spare = null;
+        if (check.head.length >= 20) spare = pct(check.head, 0.1);
+        if (check.side.length >= 20) spare = spare == null ? pct(check.side, 0.1) : Math.min(spare, pct(check.side, 0.1));
+        if (check.measuredWidth != null) spare = spare == null ? check.measuredWidth - d.w : Math.min(spare, check.measuredWidth - d.w);
+        return { fits: true, spare: spare };
+      };
+
+      var finishCheck = function () {
+        var c = check;
+        // No depth from this phone after all: measuring by hand from now on.
+        if (hasDepth && !c.frames) hasDepth = false;
+        if (!hasDepth || c.frames < 3) {
+          if (c.measuredWidth != null) return showFits(c.measuredWidth - dims().w, true);
+          return showUnchecked();
+        }
+        var r = analyse();
+        // Placed against a wall: moved out from it once, then checked again.
+        if (!r.fits && r.best === 'back' && r.axis === 'deep' && !c.nudged) {
+          tmpV.set(Math.sin(place.yaw), 0, Math.cos(place.yaw)).multiplyScalar(r.amount + 0.01);
+          place.pos.add(tmpV);
+          return beginCheck({ nudged: true, keepModel: c.keepModel, measuredWidth: c.measuredWidth });
+        }
+        if (r.fits) showFits(r.spare, false);
+        else showBlocked(r);
+      };
+
+      var showFits = function (spare, measuredOnly) {
+        state = 'placed';
+        applyPlacement();
+        pivot.visible = true;
+        setFrame(C_GREEN, 0.1);
+        frame.group.visible = true;
+        showScale(true);
+        if (spare != null && spare < TIGHT) {
+          showSheet('warn', 'About ' + cm(Math.max(spare, 0)) + ' cm of space',
+            measuredOnly ? 'It fits, but only just. Check the height and depth of the space too.' : "It's tight here. Measure the space to be sure.",
+            { label: 'Measure the space', run: startMeasure },
+            { label: 'Keep it here', run: placedTools });
+          return;
+        }
+        placedTools();
+        setPill(spare != null ? 'Fits · ' + cm(spare) + ' cm to spare' : 'Fits here · nothing in the way', 'ok');
+        fadeTimer = setTimeout(function () { if (state === 'placed') frame.group.visible = false; }, 2500);
+      };
+
+      var placedTools = function () {
+        hideSheet();
+        if (!ui.pill.textContent) setPill('Drag to move · twist to turn', 'ok');
+        setTools({ label: 'Move', run: function () { setState('choose'); } }, { label: 'Measure', run: startMeasure });
+      };
+
+      var showBlocked = function (r) {
+        state = 'blocked';
+        applyPlacement();
+        pivot.visible = false;
+        setFrame(C_RED, r.axis === 'blocked' ? 0.22 : 0.14, r.axis === 'blocked' ? [] : r.bands);
+        frame.group.visible = true;
+        showScale(false);
+        buzz();
+        var title, text;
+        if (r.axis === 'blocked') {
+          title = "Something's in the way";
+          text = "There's something where " + name() + ' would go. Clear the space or try another spot.';
+        } else {
+          var word = { tall: ['tall', 'high'], wide: ['wide', 'wide'], deep: ['deep', 'deep'] }[r.axis];
+          title = 'Too ' + word[0] + ' by ' + cm(r.amount) + ' cm';
+          text = 'This space is ' + cm(r.dim - r.amount) + ' cm ' + word[1] + '. ' + name(true) + ' is ' + cm(r.dim) + ' cm ' + word[0] + '.';
+        }
+        showSheet('error', title, text,
+          { label: 'Try another spot', run: function () { setState('choose'); } },
+          { label: r.axis === 'wide' ? 'Measure again' : 'Measure the space', run: startMeasure });
+      };
+
+      var showUnchecked = function () {
+        state = 'unchecked';
+        applyPlacement();
+        pivot.visible = false;
+        setFrame(C_WHITE, 0.1);
+        frame.group.visible = true;
+        showScale(false);
+        showSheet('info', 'Measure the space',
+          "This phone can't check the space by itself. Measure the gap to see if " + name() + ' (' + cm(dims().w) + ' cm wide) fits.',
+          { label: 'Measure the space', run: startMeasure },
+          { label: 'Place without checking', run: function () {
+            state = 'placed';
+            pivot.visible = true;
+            frame.group.visible = false;
+            showScale(true);
+            hideSheet();
+            setPill('Not checked · measure to be sure', 'warn');
+            placedTools();
+          } });
+      };
+
+      // Measuring: the shopper taps the two floor corners of the gap.
+      var startMeasure = function () {
+        state = 'measure';
+        clearTimeout(fadeTimer);
+        hideSheet();
+        pivot.visible = frame.group.visible = false;
+        showScale(false);
+        measure = { a: null };
+        setPill('Aim at the left edge of the space, where it meets the floor, and tap');
+        setTools({ label: 'Cancel', run: function () { setState('choose'); } }, null);
+      };
+
+      var measureTap = function () {
+        if (!measure.a) {
+          measure.a = hit.clone();
+          markA.position.copy(measure.a);
+          markA.visible = true;
+          setPill('Now aim at the right edge and tap');
+          return;
+        }
+        var a = measure.a, b = hit.clone();
+        var dx = b.x - a.x, dz = b.z - a.z, width = Math.sqrt(dx * dx + dz * dz);
+        if (width < 0.05) {
+          setPill('Those points are too close. Aim at the left edge and tap', 'warn');
+          measure.a = null;
+          markA.visible = false;
+          return;
+        }
+        markA.visible = markB.visible = line.visible = false;
+        ui.label.hidden = true;
+        // The model's width along the gap, its front towards the phone, its
+        // front edge on the measured line.
+        var yaw = Math.atan2(-dz, dx);
+        tmpV.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+        if (Math.sin(yaw) * (camPos.x - tmpV.x) + Math.cos(yaw) * (camPos.z - tmpV.z) < 0) yaw += Math.PI;
+        place.yaw = yaw;
+        floorY = tmpV.y;
+        var d = dims();
+        place.pos.copy(tmpV).addScaledVector(tmpV2.set(Math.sin(yaw), 0, Math.cos(yaw)), -d.d / 2);
+        if (width + 0.005 < d.w) {
+          var over = d.w - width;
+          return showBlocked({ fits: false, axis: 'wide', amount: over, dim: d.w, bands: [{ side: 'left', amount: over / 2 }, { side: 'right', amount: over / 2 }] });
+        }
+        if (hasDepth) beginCheck({ measuredWidth: width });
+        else showFits(width - d.w, true);
+      };
+
+      var projectToScreen = function (p) {
+        tmpV2.copy(p).applyMatrix4(viewInv);
+        if (tmpV2.z > -0.01) return null;
+        tmpV2.applyMatrix4(projM);
+        return { x: (tmpV2.x + 1) / 2 * window.innerWidth, y: (1 - tmpV2.y) / 2 * window.innerHeight };
+      };
+
+      // ---- Per frame ----
+      var onFrame = function (time, xrFrame) {
+        if (!xrFrame || !session) return;
+        var ref = renderer.xr.getReferenceSpace();
+        var pose = xrFrame.getViewerPose(ref), view = null;
+        if (pose && pose.views.length) {
+          view = pose.views[0];
+          projM.fromArray(view.projectionMatrix);
+          invProj.copy(projM).invert();
+          viewM.fromArray(view.transform.matrix);
+          viewInv.copy(viewM).invert();
+          camPos.setFromMatrixPosition(viewM);
+          haveView = true;
+        }
+        hitFound = false;
+        if (hitSource) {
+          var results = xrFrame.getHitTestResults(hitSource);
+          for (var i = 0; i < results.length; i++) {
+            var hp = results[i].getPose(ref);
+            if (!hp) continue;
+            var o = hp.transform.orientation, p = hp.transform.position;
+            // Floor-like surfaces only (facing up).
+            if (tmpV.set(0, 1, 0).applyQuaternion(tmpQ.set(o.x, o.y, o.z, o.w)).y < 0.8) continue;
+            hit.set(p.x, p.y, p.z);
+            hitFound = true;
+            break;
+          }
+        }
+
+        if (state === 'scan') {
+          if (hitFound) setState('choose');
+        }
+        if (state === 'choose') {
+          if (hitFound) {
+            place.pos.copy(hit);
+            place.yaw = faceYaw(hit);
+            floorY = hit.y;
+            applyPlacement();
+            reticle.position.copy(hit);
+            reticle.visible = frame.group.visible = true;
+            setPill('Tap the floor where it goes');
+          } else {
+            reticle.visible = frame.group.visible = false;
+            setPill('Move your phone slowly across the floor');
+          }
+        } else if (state === 'checking') {
+          if (view && hasDepth) sampleDepth(xrFrame, view);
+          frame.faceMat.opacity = 0.08 + 0.08 * (0.5 + 0.5 * Math.sin(time / 160));
+          // ARCore's depth takes a moment to start after AR opens.
+          var age = performance.now() - check.start;
+          if (!hasDepth || (age > 700 && check.frames >= 12) || age > (check.frames ? 2200 : 5000)) finishCheck();
+        } else if (state === 'measure') {
+          reticle.visible = hitFound;
+          if (hitFound) reticle.position.copy(hit);
+          if (measure.a && hitFound) {
+            var dx = hit.x - measure.a.x, dz = hit.z - measure.a.z, len = Math.sqrt(dx * dx + dz * dz);
+            line.position.set((hit.x + measure.a.x) / 2, (hit.y + measure.a.y) / 2 + 0.002, (hit.z + measure.a.z) / 2);
+            line.rotation.set(0, Math.atan2(-dz, dx), 0);
+            line.scale.set(Math.max(len, 0.001), 1, 1);
+            markB.position.copy(hit);
+            line.visible = markB.visible = true;
+            var s = projectToScreen(line.position);
+            ui.label.hidden = !s;
+            if (s) {
+              ui.label.textContent = cm(len) + ' cm';
+              ui.label.style.transform = 'translate(' + Math.round(s.x) + 'px,' + Math.round(s.y - 34) + 'px) translateX(-50%)';
+            }
+          } else {
+            line.visible = markB.visible = false;
+            ui.label.hidden = true;
+          }
+        }
+        renderer.render(scene, camera);
+      };
+
+      var onSelect = function () {
+        if (state === 'choose' && hitFound) beginCheck();
+        else if (state === 'measure' && hitFound) measureTap();
+      };
+
+      // ---- Gestures on a placed model (or a red box): drag moves it on the
+      // floor, two fingers turn and resize it; the space is checked again
+      // when the fingers lift.
+      var gesture = null;
+      var floorAt = function (x, y, out) {
+        if (!haveView) return null;
+        tmpV2.set(x / window.innerWidth * 2 - 1, 1 - y / window.innerHeight * 2, -1).applyMatrix4(invProj).applyMatrix4(viewM).sub(camPos);
+        if (tmpV2.y > -0.01) return null;
+        var t = (floorY - camPos.y) / tmpV2.y;
+        if (!(t > 0) || t * tmpV2.length() > 15) return null;
+        return out.copy(camPos).addScaledVector(tmpV2, t);
+      };
+      var twoFinger = function (e) {
+        var a = e.touches[0], b = e.touches[1];
+        return { angle: Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX), dist: Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1 };
+      };
+      var startGesture = function (e) {
+        if (e.touches.length >= 2) {
+          var t = twoFinger(e);
+          gesture = { two: true, angle: t.angle, dist: t.dist, yaw: place.yaw, scale: place.scale, moved: gesture ? gesture.moved : false };
+        } else {
+          var start = floorAt(e.touches[0].clientX, e.touches[0].clientY, new T.Vector3());
+          gesture = { two: false, start: start, pos: place.pos.clone(), moved: gesture ? gesture.moved : false };
+        }
+      };
+      // A red box can only be moved where the space is checked again.
+      var canGesture = function () { return state === 'placed' || (state === 'blocked' && hasDepth); };
+      var onGestureMove = function () {
+        if (gesture.moved) return;
+        gesture.moved = true;
+        clearTimeout(fadeTimer);
+        hideSheet();
+        setPill('');
+        setTools(null, null);
+        setFrame(C_WHITE, 0.08);
+        frame.group.visible = true;
+      };
+      ui.root.addEventListener('touchstart', function (e) {
+        if (!session || e.target.closest('button, .xr-sheet')) return;
+        if (!canGesture()) { gesture = null; return; }
+        startGesture(e);
+      }, { passive: true });
+      ui.root.addEventListener('touchmove', function (e) {
+        if (!gesture) return;
+        if (gesture.two && e.touches.length >= 2) {
+          var t = twoFinger(e);
+          if (!gesture.moved && Math.abs(t.angle - gesture.angle) < 0.05 && Math.abs(t.dist / gesture.dist - 1) < 0.04) return;
+          onGestureMove();
+          place.yaw = gesture.yaw - (t.angle - gesture.angle);
+          var s = Math.min(2, Math.max(0.25, gesture.scale * t.dist / gesture.dist));
+          place.scale = Math.abs(s - 1) < 0.04 ? 1 : s;
+        } else if (!gesture.two && gesture.start) {
+          var p = floorAt(e.touches[0].clientX, e.touches[0].clientY, tmpV);
+          if (!p) return;
+          p.sub(gesture.start);
+          if (!gesture.moved && p.length() < 0.01) return;
+          onGestureMove();
+          place.pos.copy(gesture.pos).add(p);
+        } else return;
+        applyPlacement();
+        setFrame(C_WHITE, 0.08);
+        if (state === 'placed') showScale(true);
+      }, { passive: true });
+      var endGesture = function (e) {
+        if (!gesture) return;
+        if (e.touches.length) { startGesture(e); return; }
+        var moved = gesture.moved;
+        gesture = null;
+        if (!moved) return;
+        if (hasDepth) beginCheck({ keepModel: state === 'placed' && pivot.visible });
+        else { frame.group.visible = false; placedTools(); }
+      };
+      ui.root.addEventListener('touchend', endGesture, { passive: true });
+      ui.root.addEventListener('touchcancel', endGesture, { passive: true });
+
+      // Taps on the overlay's buttons don't count as taps on the floor.
+      [ui.close, ui.scale, ui.tools, ui.sheet].forEach(function (el) {
+        el.addEventListener('beforexrselect', function (e) { e.preventDefault(); });
+      });
+      ui.close.addEventListener('click', function () { if (session) session.end(); });
+      ui.scale.addEventListener('click', function () {
+        if (place.scale === 1 || state !== 'placed') return;
+        place.scale = 1;
+        showScale(true);
+        if (hasDepth) beginCheck({ keepModel: true });
+        else applyPlacement();
+      });
+      ui.toolA.addEventListener('click', function () { if (actions.toolA) actions.toolA(); });
+      ui.toolB.addEventListener('click', function () { if (actions.toolB) actions.toolB(); });
+      ui.primary.addEventListener('click', function () { if (actions.primary) actions.primary(); });
+      ui.secondary.addEventListener('click', function () { if (actions.secondary) actions.secondary(); });
+
+      // ---- Session ----
+      var start = function (o) {
+        if (!ready || session || !navigator.xr) return false;
+        opts = o || {};
+        var depthInit = function (formats) {
+          return {
+            requiredFeatures: ['hit-test', 'local'],
+            optionalFeatures: ['dom-overlay', 'depth-sensing'],
+            domOverlay: { root: ui.root },
+            depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: formats },
+          };
+        };
+        // Older and newer Chrome name the depth format differently; then without depth.
+        var inits = [
+          depthInit(['luminance-alpha', 'float32']),
+          depthInit(['unsigned-short', 'float32']),
+          { requiredFeatures: ['hit-test', 'local'], optionalFeatures: ['dom-overlay'], domOverlay: { root: ui.root } },
+        ];
+        var attempt = function (i) {
+          var p;
+          try { p = navigator.xr.requestSession('immersive-ar', inits[i]); } catch (e) { p = Promise.reject(e); }
+          return p.catch(function (err) {
+            if (i + 1 < inits.length) return attempt(i + 1);
+            throw err;
+          });
+        };
+        session = 'starting';
+        // The overlay is the DOM overlay's root, so it is shown (blank) first.
+        hideSheet();
+        setPill('');
+        setTools(null, null);
+        showScale(false);
+        ui.label.hidden = true;
+        ui.root.hidden = false;
+        attempt(0).then(onSession).catch(function (err) {
+          session = null;
+          ui.root.hidden = true;
+          if (opts.onFail) opts.onFail(err);
+        });
+        return true;
+      };
+
+      var onSession = function (s) {
+        session = s;
+        hasDepth = !s.enabledFeatures || s.enabledFeatures.indexOf('depth-sensing') !== -1;
+        try { if (hasDepth && s.depthUsage && s.depthUsage !== 'cpu-optimized') hasDepth = false; } catch (e) { hasDepth = false; }
+        hit = hit || new T.Vector3();
+        place.scale = 1;
+        ui.root.hidden = false;
+        s.addEventListener('select', onSelect);
+        s.addEventListener('end', onEnd);
+        setState('scan');
+        return renderer.xr.setSession(s).then(function () {
+          renderer.setAnimationLoop(onFrame);
+          return s.requestReferenceSpace('viewer');
+        }).then(function (viewer) {
+          return s.requestHitTestSource({ space: viewer });
+        }).then(function (src) {
+          hitSource = src;
+        }).catch(function (err) {
+          s.end().catch(function () {});
+          throw err;
+        });
+      };
+
+      var onEnd = function () {
+        // Can throw when the session ended before three.js finished setting it up.
+        try { renderer.setAnimationLoop(null); } catch (e) {}
+        if (hitSource) { try { hitSource.cancel(); } catch (e) {} }
+        hitSource = null;
+        session = null;
+        state = 'off';
+        gesture = null;
+        clearTimeout(fadeTimer);
+        ui.root.hidden = true;
+        if (opts.onEnd) opts.onEnd();
+      };
+
+      return { preload: preload, start: start, isReady: function () { return ready; } };
+    })();
+  </script>
+  <script>
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var DEFAULT_HINT = 'Drag to turn. Pinch to zoom.';
+      var hint = document.getElementById('hint');
+      var arBtn = document.getElementById('ar');
+      var chromeLink = document.getElementById('chrome');
+      var loading = document.getElementById('loading');
+      var ua = navigator.userAgent || '';
+      // Browsers inside other apps (Google Lens / the Google app, WhatsApp,
+      // Instagram…) and Firefox can't run AR in the page, and from inside the
+      // Google app its AR viewer crashes on some phones: AR opens in Chrome.
+      var inApp = /; wv\)|GSA\/|FBAN|FBAV|FB_IAB|Instagram|Line\/|MicroMessenger|WeChat|Snapchat|TikTok|BytedanceWebview|Twitter|LinkedInApp|Pinterest|Telegram|WhatsApp|Messenger|Firefox\//i.test(ua);
+      var isChrome = !inApp && /Chrome\//.test(ua) && !/SamsungBrowser|EdgA|OPR\/|YaBrowser|UCBrowser|MiuiBrowser|HeyTap/i.test(ua);
+
+      var back = q.get('back') || '';
+      if (!/^https?:\/\//i.test(back)) back = '';
+      // iPhone and desktop keep using the product page (AR Quick Look works
+      // there): the one the QR code names (product=), else the Back page.
+      var product = q.get('product') || '';
+      if (!/^https?:\/\//i.test(product)) product = '';
+      if (!/Android/i.test(ua) && (product || back)) {
+        location.replace(product || back);
+        return;
+      }
+
+      // Only models stored next to this page or in the published files bucket
+      // (its CORS rules must allow this page's address).
+      var FILE_ORIGINS = [location.origin, 'https://supermajor-3d.s3.eu-north-1.amazonaws.com'];
+      var file = null;
+      try {
+        var u = new URL(q.get('file') || '', location.href);
+        if (FILE_ORIGINS.indexOf(u.origin) !== -1 && /\.(glb|gltf)$/i.test(u.pathname)) file = u.href;
+      } catch (e) {}
+      var title = (q.get('t') || '').slice(0, 120);
+      if (title) {
+        document.getElementById('title').textContent = title;
+        document.getElementById('loading-name').textContent = title;
+        document.title = title + ' · Place in your room';
+      }
+      var size = (q.get('d') || '').slice(0, 60);
+      if (size) {
+        var meta = document.getElementById('meta');
+        meta.textContent = size;
+        meta.hidden = false;
+      }
+      if (!file) {
+        document.getElementById('stage').innerHTML = '<p class="error">This AR link is incomplete. Open the product page and try again.</p>';
+        hint.textContent = '';
+        return;
+      }
+
+      var mv = document.createElement('model-viewer');
+      mv.setAttribute('src', file);
+      mv.setAttribute('alt', title || '3D model');
+      mv.setAttribute('ar', '');
+      // In-page AR in Chrome only. model-viewer's other route, the Google app's
+      // AR viewer, crashes on phones without Google Play Services for AR
+      // ("Google keeps stopping"): those phones are sent to the Play Store.
+      mv.setAttribute('ar-modes', 'webxr');
+      mv.setAttribute('ar-placement', q.get('w') === '1' ? 'wall' : 'floor');
+      mv.setAttribute('camera-controls', '');
+      mv.setAttribute('touch-action', 'pan-y');
+      mv.setAttribute('shadow-intensity', '0.85');
+      mv.setAttribute('shadow-softness', '0.8');
+      mv.setAttribute('environment-image', 'neutral');
+      mv.setAttribute('interaction-prompt', 'none');
+      // Same starting view as the product page.
+      var orbit = (q.get('o') || '').trim();
+      if (/^-?[\d.]+(deg|rad)\s+-?[\d.]+(deg|rad)\s+(auto|[\d.]+(m|cm|mm|%))$/i.test(orbit)) mv.setAttribute('camera-orbit', orbit);
+      // model-viewer's own AR button and progress bar are replaced by the page's.
+      var hiddenButton = document.createElement('span');
+      hiddenButton.slot = 'ar-button';
+      hiddenButton.style.display = 'none';
+      var hiddenBar = document.createElement('span');
+      hiddenBar.slot = 'progress-bar';
+      mv.appendChild(hiddenButton);
+      mv.appendChild(hiddenBar);
+      document.getElementById('stage').appendChild(mv);
+
+      // AR starts from the "View in your room" tap, inside this page (WebXR),
+      // as on shopar.ai: Chrome only starts it from a tap. Android's separate
+      // AR viewer app is not opened on its own: on some phones it opens and
+      // closes at once, or crashes ("Google keeps stopping").
+
+      var bar = document.getElementById('loading-bar');
+      var pct = document.getElementById('loading-pct');
+      mv.addEventListener('progress', function (e) {
+        var p = Math.round(((e.detail && e.detail.totalProgress) || 0) * 100);
+        bar.style.width = Math.max(p, 8) + '%';
+        pct.textContent = p + '%';
+        pct.hidden = !(p > 0 && p < 100);
+      });
+      mv.addEventListener('error', function () {
+        loading.querySelector('.loading__title').textContent = 'Unable to load 3D model';
+        loading.querySelector('.loading__spinner').hidden = true;
+        hint.textContent = "The 3D model couldn't be loaded. Check your connection and try again.";
+      });
+
+      // This page, opened in Chrome. If Chrome is missing, Android stays here.
+      chromeLink.href = 'intent://' + location.host + location.pathname + location.search +
+        '#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(location.href) + ';end';
+      var openInChrome = function (text) {
+        arBtn.hidden = true;
+        chromeLink.hidden = false;
+        hint.textContent = text;
+      };
+      var xrSupported = (function () {
+        try {
+          return navigator.xr && navigator.xr.isSessionSupported ? navigator.xr.isSessionSupported('immersive-ar').catch(function () { return false; }) : Promise.resolve(false);
+        } catch (e) {
+          return Promise.resolve(false);
+        }
+      })();
+
+      var ready = function () {
+        loading.hidden = true;
+        if (inApp) {
+          openInChrome('AR opens in Chrome. Tap the button to continue there.');
+          return;
+        }
+        xrSupported.then(function (xr) {
+          if (!xr && !isChrome) return openInChrome('AR works best in Chrome. Tap the button to continue there.');
+          // Chrome runs AR on Google Play Services for AR: without it, offer it.
+          if (!xr) return needArServices();
+          readyForAr();
+        });
+      };
+      // No AR inside Chrome: the button opens Android's AR viewer instead (the
+      // 1.0 address Google Play Services for AR answers), and the Play Store
+      // when that app is missing.
+      var needArServices = function () {
+        arBtn.hidden = true;
+        chromeLink.hidden = false;
+        chromeLink.innerHTML = arBtn.innerHTML;
+        chromeLink.href = 'intent://arvr.google.com/scene-viewer/1.0?mode=ar_preferred&file=' + encodeURIComponent(file) +
+          '#Intent;scheme=https;package=com.google.ar.core;action=android.intent.action.VIEW;' +
+          'S.browser_fallback_url=' + encodeURIComponent('https://play.google.com/store/apps/details?id=com.google.ar.core') + ';end;';
+        hint.textContent = DEFAULT_HINT;
+      };
+      // Floor models open AR with the fit check, once three.js and the model
+      // are loaded for it; if that can't load, model-viewer's AR opens instead.
+      var fitAr = q.get('w') !== '1' && window.SmFitAr ? window.SmFitAr : null;
+      var readyForAr = function () {
+        if (!mv.canActivateAR) {
+          arBtn.disabled = true;
+          hint.textContent = "This phone can't show AR. You can still turn and zoom the model.";
+          return;
+        }
+        var enable = function () {
+          arBtn.disabled = false;
+          hint.textContent = 'Tap anywhere to see it in your room.';
+        };
+        if (!fitAr) return enable();
+        arBtn.disabled = true;
+        hint.textContent = 'Getting AR ready…';
+        fitAr.preload(file).catch(function () { fitAr = null; }).then(enable);
+      };
+      mv.addEventListener('load', function () {
+        // canActivateAR settles just after load.
+        setTimeout(ready, 0);
+      });
+
+      // Back (button or gesture) from here goes to the product page's 3D
+      // viewer. The history entry is added during the tap: Chrome's Back skips
+      // entries a page adds without one.
+      var backArmed = false;
+      var armBack = function () {
+        if (backArmed || !back) return;
+        backArmed = true;
+        try {
+          history.pushState({ smAr: 1 }, '');
+          window.addEventListener('popstate', function () { location.replace(back); });
+        } catch (e) {}
+      };
+
+      var startAr = function () {
+        if (arBtn.disabled || arBtn.hidden) return;
+        armBack();
+        hint.textContent = 'Opening AR…';
+        if (fitAr && fitAr.isReady() && fitAr.start({ title: title, onEnd: leftAr, onFail: fitArFailed })) return;
+        mv.activateAR();
+      };
+      var leftAr = function () {
+        hint.textContent = DEFAULT_HINT;
+        if (back) location.replace(back);
+      };
+      // The next tap opens model-viewer's AR instead.
+      var fitArFailed = function () {
+        fitAr = null;
+        hint.textContent = "AR couldn't start. Tap to try again.";
+      };
+      arBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        startAr();
+      });
+      // Chrome starts AR only from a tap, so the first tap anywhere starts it
+      // (a drag that turns the model doesn't).
+      var downX = 0, downY = 0;
+      document.addEventListener('pointerdown', function (e) { downX = e.clientX; downY = e.clientY; }, true);
+      document.addEventListener('click', function (e) {
+        // Links, and taps on the AR overlay while AR is open.
+        if (e.target.closest && e.target.closest('a, #xr')) return;
+        if (Math.abs(e.clientX - downX) > 10 || Math.abs(e.clientY - downY) > 10) return;
+        startAr();
+      });
+
+      // Model size during AR, as a percentage of its true size, following pinch.
+      var scaleBadge = document.createElement('div');
+      scaleBadge.className = 'ar-scale';
+      scaleBadge.hidden = true;
+      scaleBadge.setAttribute('aria-live', 'polite');
+      mv.appendChild(scaleBadge);
+      // model-viewer's scene, found once its script has loaded; its pivot holds the AR scale.
+      var sceneKey = null;
+      var shownScale = '';
+      var scaleLoop = 0;
+      var updateScale = function () {
+        if (!sceneKey) sceneKey = Object.getOwnPropertySymbols(mv).filter(function (k) { return k.description === 'scene'; })[0] || null;
+        var scene = sceneKey && mv[sceneKey];
+        var s = scene && scene.pivot ? scene.pivot.scale.x : 1;
+        var text = Math.round(s * 100) + '%';
+        if (text !== shownScale) scaleBadge.textContent = shownScale = text;
+        scaleLoop = requestAnimationFrame(updateScale);
+      };
+
+      var wasInAr = false;
+      mv.addEventListener('ar-status', function (e) {
+        var s = e.detail && e.detail.status;
+        if (s === 'session-started' || s === 'object-placed') {
+          wasInAr = true;
+          scaleBadge.hidden = false;
+          if (!scaleLoop) updateScale();
+          return;
+        }
+        scaleBadge.hidden = true;
+        cancelAnimationFrame(scaleLoop);
+        scaleLoop = 0;
+        if (s === 'not-presenting') {
+          hint.textContent = DEFAULT_HINT;
+          // Leaving AR (Back, the gesture or the close button) shows the product page's 3D viewer.
+          if (wasInAr && back) location.replace(back);
+        } else if (s === 'failed') hint.textContent = "AR couldn't start. Update Google Play Services for AR from the Play Store, then try again.";
+      });
+      mv.addEventListener('ar-tracking', function (e) {
+        if (e.detail && e.detail.status === 'not-tracking') hint.textContent = 'Move your phone slowly so it can find the floor.';
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -13,9 +13,11 @@ import {
   TrashIcon,
 } from '../../icons';
 import { ENVS } from '../../../state/store';
+import { toDisplayExposure, fromDisplayExposure } from '../../../utils/sceneDefaults';
 import { Flyout } from '../../common/Flyout';
 import { EnvironmentLibraryPicker } from '../../common/EnvironmentLibraryPicker';
 import { ColorPickerPanel } from '../../common/ColorPickerPanel';
+import { EditableSliderValue } from '../../common/EditableSliderValue';
 
 interface LightInspectorProps {
   lightId: string;
@@ -82,9 +84,10 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
             <div className="prow">
               <span className="nm">Enabled</span>
               <button
+                aria-label="Enabled"
                 className={`tg ${light.on ? 'on' : ''}`}
                 role="switch"
-                aria-checked={light.on}
+                aria-checked={!!light.on}
                 onClick={() => updateLight({ on: !light.on })}
               />
             </div>
@@ -93,27 +96,56 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
           <div className="grp">
             <div className="row">
               <span className="lbl">Exposure</span>
-              <span className="val">{s.exposure.toFixed(2)} EV</span>
+              <EditableSliderValue
+                ariaLabel="Exposure value"
+                value={toDisplayExposure(s.exposure)}
+                min={0.2}
+                max={2}
+                step={0.01}
+                decimals={2}
+                suffix=" EV"
+                onChange={(v) =>
+                  onUpdateConfig((c) => ({
+                    ...c,
+                    scene: { ...c.scene, exposure: fromDisplayExposure(v) },
+                  }))
+                }
+              />
             </div>
             <input
+              aria-label="Exposure"
               type="range"
               min="0.2"
               max="2"
               step="0.01"
-              value={s.exposure}
+              value={toDisplayExposure(s.exposure)}
               onChange={(e) =>
                 onUpdateConfig((c) => ({
                   ...c,
-                  scene: { ...c.scene, exposure: Number(e.target.value) },
+                  scene: { ...c.scene, exposure: fromDisplayExposure(Number(e.target.value)) },
                 }))
               }
             />
 
             <div className="row" style={{ marginTop: '12px' }}>
               <span className="lbl">Turntable</span>
-              <span className="val">{s.turntable}°</span>
+              <EditableSliderValue
+                ariaLabel="Turntable value"
+                value={s.turntable}
+                min={0}
+                max={360}
+                step={1}
+                suffix="°"
+                onChange={(v) =>
+                  onUpdateConfig((c) => ({
+                    ...c,
+                    scene: { ...c.scene, turntable: v },
+                  }))
+                }
+              />
             </div>
             <input
+              aria-label="Turntable"
               type="range"
               min="0"
               max="360"
@@ -179,9 +211,10 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
             <div className="prow">
               <span className="nm">Enabled</span>
               <button
+                aria-label="Enabled"
                 className={`tg ${isShadowActive ? 'on' : ''}`}
                 role="switch"
-                aria-checked={isShadowActive}
+                aria-checked={!!isShadowActive}
                 onClick={() => {
                   const nextOn = !isShadowActive;
                   onUpdateConfig((c) => ({
@@ -228,9 +261,23 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row" style={{ marginTop: '12px' }}>
               <span className="lbl">Intensity</span>
-              <span className="val">{(s.shadowIntensity ?? 1.0).toFixed(2)}</span>
+              <EditableSliderValue
+                ariaLabel="Shadow intensity value"
+                value={s.shadowIntensity ?? 1.0}
+                min={0}
+                max={2}
+                step={0.05}
+                decimals={2}
+                onChange={(v) =>
+                  onUpdateConfig((c) => ({
+                    ...c,
+                    scene: { ...c.scene, shadowIntensity: v },
+                  }))
+                }
+              />
             </div>
             <input
+              aria-label="Intensity"
               type="range"
               min="0"
               max="2"
@@ -246,9 +293,23 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row" style={{ marginTop: '10px' }}>
               <span className="lbl">Softness</span>
-              <span className="val">{s.softness.toFixed(2)}</span>
+              <EditableSliderValue
+                ariaLabel="Shadow softness value"
+                value={s.softness}
+                min={0}
+                max={1}
+                step={0.01}
+                decimals={2}
+                onChange={(v) =>
+                  onUpdateConfig((c) => ({
+                    ...c,
+                    scene: { ...c.scene, softness: v },
+                  }))
+                }
+              />
             </div>
             <input
+              aria-label="Softness"
               type="range"
               min="0"
               max="1"
@@ -265,9 +326,10 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
             <div className="prow" style={{ marginTop: '10px' }}>
               <span className="nm">Ground plane</span>
               <button
+                aria-label="Ground plane"
                 className={`tg ${s.ground ? 'on' : ''}`}
                 role="switch"
-                aria-checked={s.ground}
+                aria-checked={!!s.ground}
                 onClick={() =>
                   onUpdateConfig((c) => ({
                     ...c,
@@ -306,7 +368,7 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
     );
   }
 
-  // 3. Custom Lights: Point Light, Spot Light, Directional Light, Rectangle Light
+  // 3. Custom Lights: Point Light, Spot Light, Directional Light, Area Light
   const getLightIcon = () => {
     switch (light.type) {
       case 'point':
@@ -331,7 +393,7 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
       case 'directional':
         return 'Directional parallel light';
       case 'rectangle':
-        return 'Rectangle area light';
+        return 'Area light';
       default:
         return 'Light source';
     }
@@ -385,9 +447,10 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
           <div className="prow">
             <span className="nm">Enabled</span>
             <button
+              aria-label="Enabled"
               className={`tg ${light.on ? 'on' : ''}`}
               role="switch"
-              aria-checked={light.on}
+              aria-checked={!!light.on}
               onClick={() => updateLight({ on: !light.on })}
             />
           </div>
@@ -427,9 +490,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
           <div className="row" style={{ marginTop: '12px' }}>
             <span className="lbl">Intensity</span>
-            <span className="val">{(light.intensity ?? (light.type === 'rectangle' ? 8 : 4)).toFixed(1)}</span>
+            <EditableSliderValue
+              ariaLabel="Light intensity value"
+              value={light.intensity ?? (light.type === 'rectangle' ? 8 : 4)}
+              min={0}
+              max={light.type === 'rectangle' ? 30 : 20}
+              step={0.1}
+              decimals={1}
+              onChange={(v) => updateLight({ intensity: v })}
+            />
           </div>
           <input
+            aria-label="Intensity"
             type="range"
             min="0"
             max={light.type === 'rectangle' ? '30' : '20'}
@@ -442,6 +514,7 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
             <div className="prow" style={{ marginTop: '10px' }}>
               <span className="nm">Cast shadow</span>
               <button
+                aria-label="Cast shadow"
                 className={`tg ${light.castShadow !== false ? 'on' : ''}`}
                 role="switch"
                 aria-checked={light.castShadow !== false}
@@ -459,9 +532,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
           <div className="row">
             <span className="lbl">Position X (Left / Right)</span>
-            <span className="val">{posX.toFixed(2)}</span>
+            <EditableSliderValue
+              ariaLabel="Position X value"
+              value={posX}
+              min={-6}
+              max={6}
+              step={0.05}
+              decimals={2}
+              onChange={(v) => updateLight({ position: [v, posY, posZ] })}
+            />
           </div>
           <input
+            aria-label="Position X (Left / Right)"
             type="range"
             min="-6"
             max="6"
@@ -472,9 +554,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
           <div className="row" style={{ marginTop: '10px' }}>
             <span className="lbl">Position Y (Height)</span>
-            <span className="val">{posY.toFixed(2)}</span>
+            <EditableSliderValue
+              ariaLabel="Position Y value"
+              value={posY}
+              min={-2}
+              max={8}
+              step={0.05}
+              decimals={2}
+              onChange={(v) => updateLight({ position: [posX, v, posZ] })}
+            />
           </div>
           <input
+            aria-label="Position Y (Height)"
             type="range"
             min="-2"
             max="8"
@@ -485,9 +576,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
           <div className="row" style={{ marginTop: '10px' }}>
             <span className="lbl">Position Z (Front / Back)</span>
-            <span className="val">{posZ.toFixed(2)}</span>
+            <EditableSliderValue
+              ariaLabel="Position Z value"
+              value={posZ}
+              min={-6}
+              max={6}
+              step={0.05}
+              decimals={2}
+              onChange={(v) => updateLight({ position: [posX, posY, v] })}
+            />
           </div>
           <input
+            aria-label="Position Z (Front / Back)"
             type="range"
             min="-6"
             max="6"
@@ -506,9 +606,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row">
               <span className="lbl">Beam Angle</span>
-              <span className="val">{light.angle ?? 45}°</span>
+              <EditableSliderValue
+                ariaLabel="Beam Angle value"
+                value={light.angle ?? 45}
+                min={10}
+                max={90}
+                step={1}
+                suffix="°"
+                onChange={(v) => updateLight({ angle: v })}
+              />
             </div>
             <input
+              aria-label="Beam Angle"
               type="range"
               min="10"
               max="90"
@@ -519,9 +628,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row" style={{ marginTop: '10px' }}>
               <span className="lbl">Edge Softness (Penumbra)</span>
-              <span className="val">{((light.penumbra ?? 0.25) * 100).toFixed(0)}%</span>
+              <EditableSliderValue
+                ariaLabel="Edge Softness value"
+                value={Math.round((light.penumbra ?? 0.25) * 100)}
+                min={0}
+                max={100}
+                step={2}
+                suffix="%"
+                onChange={(v) => updateLight({ penumbra: v / 100 })}
+              />
             </div>
             <input
+              aria-label="Edge Softness (Penumbra)"
               type="range"
               min="0"
               max="1"
@@ -532,9 +650,19 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row" style={{ marginTop: '10px' }}>
               <span className="lbl">Distance Range</span>
-              <span className="val">{light.distance ?? 15}m</span>
+              <EditableSliderValue
+                ariaLabel="Distance Range value"
+                value={light.distance ?? 15}
+                min={1}
+                max={40}
+                step={0.5}
+                decimals={1}
+                suffix="m"
+                onChange={(v) => updateLight({ distance: v })}
+              />
             </div>
             <input
+              aria-label="Distance Range"
               type="range"
               min="1"
               max="40"
@@ -553,9 +681,19 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row">
               <span className="lbl">Range</span>
-              <span className="val">{(light.distance ?? 15) === 0 ? 'Infinite' : `${light.distance ?? 15}m`}</span>
+              <EditableSliderValue
+                ariaLabel="Range value"
+                value={light.distance ?? 15}
+                min={0}
+                max={40}
+                step={1}
+                suffix="m"
+                zeroLabel="Infinite"
+                onChange={(v) => updateLight({ distance: v })}
+              />
             </div>
             <input
+              aria-label="Range"
               type="range"
               min="0"
               max="40"
@@ -566,9 +704,18 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row" style={{ marginTop: '10px' }}>
               <span className="lbl">Decay</span>
-              <span className="val">{light.decay ?? 2}</span>
+              <EditableSliderValue
+                ariaLabel="Decay value"
+                value={light.decay ?? 2}
+                min={0}
+                max={2}
+                step={0.1}
+                decimals={1}
+                onChange={(v) => updateLight({ decay: v })}
+              />
             </div>
             <input
+              aria-label="Decay"
               type="range"
               min="0"
               max="2"
@@ -587,9 +734,19 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row">
               <span className="lbl">Width</span>
-              <span className="val">{(light.width ?? 1.5).toFixed(2)}m</span>
+              <EditableSliderValue
+                ariaLabel="Width value"
+                value={light.width ?? 1.5}
+                min={0.2}
+                max={6}
+                step={0.1}
+                decimals={2}
+                suffix="m"
+                onChange={(v) => updateLight({ width: v })}
+              />
             </div>
             <input
+              aria-label="Width"
               type="range"
               min="0.2"
               max="6"
@@ -600,9 +757,19 @@ export const LightInspector: React.FC<LightInspectorProps> = ({
 
             <div className="row" style={{ marginTop: '10px' }}>
               <span className="lbl">Height</span>
-              <span className="val">{(light.height ?? 1.0).toFixed(2)}m</span>
+              <EditableSliderValue
+                ariaLabel="Height value"
+                value={light.height ?? 1.0}
+                min={0.2}
+                max={6}
+                step={0.1}
+                decimals={2}
+                suffix="m"
+                onChange={(v) => updateLight({ height: v })}
+              />
             </div>
             <input
+              aria-label="Height"
               type="range"
               min="0.2"
               max="6"

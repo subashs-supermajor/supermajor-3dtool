@@ -9,15 +9,22 @@ import { applyPartVisibility } from './sceneDisplay';
  */
 export function forceSceneRender(mv: any) {
   if (!mv) return;
-  const symbols = [
-    ...Object.getOwnPropertySymbols(mv),
-    ...Object.getOwnPropertySymbols(Object.getPrototypeOf(mv) || {}),
-  ];
+  const symbols: symbol[] = [];
+  let curr: any = mv;
+  while (curr && curr !== Object.prototype) {
+    symbols.push(...Object.getOwnPropertySymbols(curr));
+    curr = Object.getPrototypeOf(curr);
+  }
   let renderer: any = null;
   let modelScene: any = null;
   for (const sym of symbols) {
     const desc = sym.description || '';
-    const val = (mv as any)[sym];
+    let val: any;
+    try {
+      val = (mv as any)[sym];
+    } catch {
+      continue;
+    }
     if (!val) continue;
     if (!renderer && (desc === 'renderer' || val.threeRenderer != null)) {
       renderer = val;
@@ -25,6 +32,7 @@ export function forceSceneRender(mv: any) {
     if (!modelScene && (desc === 'scene' || typeof val.queueRender === 'function')) {
       modelScene = val;
     }
+    if (renderer && modelScene) break;
   }
 
   if (modelScene && typeof modelScene.queueRender === 'function') {
@@ -233,6 +241,10 @@ export interface ThumbnailOptions {
   hiddenParts?: string[];
   width?: number;
   height?: number;
+  /** The scene's `environment-image` value (an HDRI URL), so lighting matches the editor. */
+  envImage?: string;
+  /** The scene's exposure (already multiplied by the environment's own), so brightness matches the editor. */
+  exposure?: number;
 }
 
 const waitForEvent = (el: EventTarget, name: string, ms: number) =>
@@ -252,6 +264,24 @@ const waitForEvent = (el: EventTarget, name: string, ms: number) =>
  * replaced by an empty one.
  */
 export async function renderModelThumbnail(src: string, opts: ThumbnailOptions = {}): Promise<string | null> {
+  const exposure = opts.exposure && opts.exposure > 0 ? opts.exposure : 1;
+  const first = await renderThumbnailOnce(src, opts, exposure);
+  if (!first) return null;
+  // A dark product (black or navy) can come out nearly black on the card.
+  // Render once more, brighter, so the card shows what the model looks like.
+  if (first.brightness < 0.3) {
+    const boost = Math.min(Math.max(0.45 / Math.max(first.brightness, 0.05), 1.4), 2.6);
+    const second = await renderThumbnailOnce(src, opts, exposure * boost);
+    if (second) return second.url;
+  }
+  return first.url;
+}
+
+async function renderThumbnailOnce(
+  src: string,
+  opts: ThumbnailOptions,
+  exposure: number
+): Promise<{ url: string; brightness: number } | null> {
   if (!src || typeof document === 'undefined' || !customElements.get('model-viewer')) return null;
   const W = opts.width ?? 640;
   const H = opts.height ?? 480;
@@ -263,11 +293,11 @@ export async function renderModelThumbnail(src: string, opts: ThumbnailOptions =
     loading: 'eager',
     reveal: 'auto',
     'camera-orbit': '30deg 72deg auto',
-    'environment-image': 'neutral',
+    'environment-image': opts.envImage || 'neutral',
     'tone-mapping': 'neutral',
     'shadow-intensity': '1',
     'interaction-prompt': 'none',
-    exposure: '1',
+    exposure: String(exposure),
   })) mv.setAttribute(k, v);
   const loaded = waitForEvent(mv, 'load', 30000);
   mv.setAttribute('src', src);
@@ -291,8 +321,15 @@ export async function renderModelThumbnail(src: string, opts: ThumbnailOptions =
     sctx.drawImage(bitmap, 0, 0);
     const { data } = sctx.getImageData(0, 0, scan.width, scan.height);
     let minX = scan.width, minY = scan.height, maxX = -1, maxY = -1;
+    let lumSum = 0, lumCount = 0;
     for (let y = 0; y < scan.height; y++) {
       for (let x = 0; x < scan.width; x++) {
+        const i = (y * scan.width + x) * 4;
+        // Average brightness of the solid model pixels (not the soft shadow).
+        if (data[i + 3] > 200) {
+          lumSum += (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+          lumCount++;
+        }
         if (data[(y * scan.width + x) * 4 + 3] > 8) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
@@ -318,7 +355,7 @@ export async function renderModelThumbnail(src: string, opts: ThumbnailOptions =
     ctx.drawImage(scan, minX, minY, bw, bh, (W - dw) / 2, (H - dh) / 2, dw, dh);
     bitmap.close?.();
     // JPEG keeps thumbnails small (~30–60 KB) in local storage and project.json.
-    return out.toDataURL('image/jpeg', 0.88);
+    return { url: out.toDataURL('image/jpeg', 0.88), brightness: lumCount ? lumSum / lumCount : 1 };
   } catch {
     return null;
   } finally {

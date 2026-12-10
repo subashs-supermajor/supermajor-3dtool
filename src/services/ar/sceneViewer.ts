@@ -8,44 +8,54 @@
  */
 import type { PublishedModel } from '../publishService';
 
-/** Added to this page's address when Android could not open the AR app (see browser_fallback_url). */
-export const SCENE_VIEWER_FALLBACK_HASH = '#ar-unavailable';
-
 export interface SceneViewerOptions {
   title?: string;
   /** Hang the model on a wall instead of the floor. */
   wall?: boolean;
-  /** Lock the model at true size (no pinch-to-resize). */
-  fixedScale?: boolean;
-  /**
-   * Open the AR viewer inside Google Play Services for AR (ARCore) instead of
-   * the Google app. Camera AR only. A second route for phones where the Google
-   * app's viewer opens and closes again straight away.
-   */
-  viaArServices?: boolean;
 }
 
-export const AR_SERVICES_STORE_URL = 'https://play.google.com/store/apps/details?id=com.google.ar.core';
-
-export const buildSceneViewerIntent = (fileUrl: string, opts: SceneViewerOptions = {}): string => {
-  const params = new URLSearchParams({ mode: opts.viaArServices ? 'ar_only' : 'ar_preferred', disable_occlusion: 'true' });
-  if (opts.title) params.set('title', opts.title);
-  if (opts.wall) params.set('enable_vertical_placement', 'true');
-  if (opts.fixedScale) params.set('resizable', 'false');
-  // If the Google app is missing, Android sends the visitor back to this page,
-  // marked with a hash so the page can tell (a hash change doesn't reload it).
-  const fallback = typeof window !== 'undefined' ? window.location.href.split('#')[0] + SCENE_VIEWER_FALLBACK_HASH : '';
+export const buildSceneViewerIntent = (fileUrl: string): string => {
+  // The AR viewer inside Google Play Services for AR. It only answers the 1.0
+  // address with its plain options (as fibbl.com opens it); 1.2 is the Google
+  // app's, which crashes on some phones ("Google keeps stopping"). If the app
+  // is missing, Android comes back to this page.
+  const fallback = typeof window !== 'undefined' ? window.location.href.split('#')[0] : '';
   return (
-    `intent://arvr.google.com/scene-viewer/1.2?${params.toString()}&file=${encodeURIComponent(fileUrl)}` +
-    `#Intent;scheme=https;package=${opts.viaArServices ? 'com.google.ar.core' : 'com.google.android.googlequicksearchbox'};action=android.intent.action.VIEW;` +
+    `intent://arvr.google.com/scene-viewer/1.0?mode=ar_preferred&file=${encodeURIComponent(fileUrl)}` +
+    '#Intent;scheme=https;package=com.google.ar.core;action=android.intent.action.VIEW;' +
     `S.browser_fallback_url=${encodeURIComponent(fallback)};end;`
   );
 };
 
-export const openSceneViewer = (fileUrl: string, opts: SceneViewerOptions = {}) => {
+/**
+ * Where the AR page (public/ar.html) is served over https. Chrome only runs AR
+ * inside https pages (WebXR). On an S3 website host (plain http only) that is
+ * the same bucket's https address, where the site build already put ar.html;
+ * the files bucket's CORS rules must allow that origin. Elsewhere it is the
+ * model file's own https address (upload it there with `npm run s3:ar-page`).
+ */
+const arPageOrigin = (fileUrl: string): string => {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const site = /^([^.]+)\.s3-website[.-]([a-z0-9-]+)\.amazonaws\.com$/i.exec(host);
+  return site ? `https://${site[1]}.s3.${site[2]}.amazonaws.com` : new URL(fileUrl).origin;
+};
+
+/** The AR page for Android, with the model file and its settings. */
+export const buildArPageUrl = (fileUrl: string, opts: SceneViewerOptions & { back?: string; size?: string; orbit?: string } = {}): string => {
+  const page = new URL('/ar.html', arPageOrigin(fileUrl));
+  page.searchParams.set('file', fileUrl);
+  if (opts.title) page.searchParams.set('t', opts.title.slice(0, 120));
+  if (opts.size) page.searchParams.set('d', opts.size);
+  if (opts.orbit) page.searchParams.set('o', opts.orbit);
+  if (opts.wall) page.searchParams.set('w', '1');
+  if (opts.back) page.searchParams.set('back', opts.back);
+  return page.href;
+};
+
+export const openSceneViewer = (fileUrl: string) => {
   // A link in the page, clicked during the tap, like model-viewer's own launcher.
   const a = document.createElement('a');
-  a.href = buildSceneViewerIntent(fileUrl, opts);
+  a.href = buildSceneViewerIntent(fileUrl);
   a.style.display = 'none';
   document.body.appendChild(a);
   a.click();

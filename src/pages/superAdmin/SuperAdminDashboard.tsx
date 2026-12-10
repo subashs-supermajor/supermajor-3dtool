@@ -26,26 +26,47 @@ export const SuperAdminDashboard: React.FC = () => {
   const logs = db.getAuditLogs();
   const sessions = db.getSessions();
   const settings = db.getSettings();
-  const organizations = db.getOrganizations ? db.getOrganizations() : [
-    { id: 'org-1', name: 'Aerobar Eyewear', domain: 'aerobar.com', seats: 12, storageGb: 25, modelsCount: 8, status: 'ACTIVE' },
-    { id: 'org-2', name: 'Nordlys Timepieces', domain: 'nordlys.co', seats: 8, storageGb: 15, modelsCount: 5, status: 'ACTIVE' },
-    { id: 'org-3', name: 'Kestrel Footwear', domain: 'kestrel.io', seats: 6, storageGb: 10, modelsCount: 4, status: 'ACTIVE' },
-  ];
+  const organizations = db.getOrganizations();
+  const membersOf = (org: { id: string; name: string }) =>
+    users.filter((u) => (u.organizationId ? u.organizationId === org.id : u.organizationName === org.name));
 
   const totalUsers = users.length;
   const activeUsers = users.filter((u) => u.status === 'ACTIVE').length;
   const totalSuperAdmins = users.filter((u) => u.roleType === 'SUPER_ADMIN').length;
   const totalAdmins = users.filter((u) => u.roleType === 'ADMIN').length;
   const totalClients = users.filter((u) => u.roleType === 'USER').length;
-  const failedLogins = logs.filter((l) => l.action === 'LOGIN_FAILED').length;
+  const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+  const failedLogins = logs.filter((l) => l.action === 'LOGIN_FAILED' && new Date(l.timestamp).getTime() >= dayAgo).length;
+  const now = Date.now();
+  const activeSessions = sessions.filter((s) => !s.expiresAt || new Date(s.expiresAt).getTime() > now).length;
+  const lockedOrSuspended = users.filter((u) => u.status === 'LOCKED' || u.status === 'SUSPENDED').length;
+  const pendingVerification = users.filter((u) => u.status === 'PENDING_VERIFICATION').length;
   const mfaEnforcedUsers = users.filter((u) => u.mfaEnabled).length;
+  const mfaPct = Math.round((mfaEnforcedUsers / (totalUsers || 1)) * 100);
+
+  // New accounts per month, last six months.
+  const signupMonths = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - (5 - i));
+    const key = `${d.getFullYear()}-${d.getMonth()}`;
+    return {
+      key,
+      label: d.toLocaleString(undefined, { month: 'short' }),
+      count: users.filter((u) => {
+        const c = new Date(u.createdAt);
+        return `${c.getFullYear()}-${c.getMonth()}` === key;
+      }).length,
+    };
+  });
+  const maxSignups = Math.max(1, ...signupMonths.map((m) => m.count));
 
   const kpis = [
     { label: 'Total Platform Users', value: totalUsers, sub: `${activeUsers} active accounts`, color: 'slate', icon: <UsersIcon size={16} />, link: '/super-admin/users' },
     { label: 'Workspace Admins', value: totalAdmins + totalSuperAdmins, sub: `${totalSuperAdmins} super admins, ${totalAdmins} leads`, color: 'purple', icon: <ShieldIcon size={16} />, link: '/super-admin/admins' },
-    { label: 'Active Workspaces', value: organizations.length, sub: 'Enterprise tenants', color: 'blue', icon: <FolderIcon size={16} />, link: '/super-admin/users' },
+    { label: 'Workspaces', value: organizations.length, sub: 'Client organizations', color: 'blue', icon: <FolderIcon size={16} />, link: '/super-admin/users' },
     { label: '3D Assets Hosted', value: allModels.length, sub: 'Interactive GLB models', color: 'ochre', icon: <BoxIcon size={16} />, link: '/projects' },
-    { label: 'Live Active Sessions', value: sessions.length || 3, sub: 'Authenticated tokens', color: 'moss', icon: <ChartIcon size={16} />, link: '/super-admin/audit-logs' },
+    { label: 'Active Sessions', value: activeSessions, sub: 'Signed-in devices', color: 'moss', icon: <ChartIcon size={16} />, link: '/super-admin/audit-logs' },
     { label: 'Failed Logins (24h)', value: failedLogins, sub: failedLogins === 0 ? 'Optimal security' : 'Security alerts', color: failedLogins > 0 ? 'clay' : 'moss', icon: <AlertTriangleIcon size={16} />, link: '/super-admin/audit-logs' },
   ];
 
@@ -67,7 +88,6 @@ export const SuperAdminDashboard: React.FC = () => {
             <span className="chip" style={{ background: 'var(--purple-bg)', color: 'var(--purple)', fontWeight: 600, fontSize: '11px' }}>
               GLOBAL OWNER
             </span>
-            <span className="chip live">System Healthy</span>
           </div>
           <h1 style={{ fontSize: '24px', fontWeight: 600 }}>Super Admin Platform Dashboard</h1>
           <div className="sub">Platform-wide tenant governance, security telemetry, and global infrastructure health</div>
@@ -166,102 +186,70 @@ export const SuperAdminDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Interactive Charts & Infrastructure Section */}
-      <div className="grid g3" style={{ gridTemplateColumns: '1.8fr 1.2fr', gap: '20px', marginBottom: '24px' }}>
-        {/* User Growth & Registration Trend */}
+      {/* Accounts & security, from the platform's own records */}
+      <div className="grid g3" style={{ gridTemplateColumns: '1.4fr 1fr', gap: '20px', marginBottom: '24px' }}>
         <div className="chart-card">
           <div className="chart-card-head">
             <div>
-              <h3>User Growth &amp; Creator Registrations</h3>
-              <div className="hint">Monthly active account progression across workspaces</div>
+              <h3>New accounts</h3>
+              <div className="hint">Accounts created per month, last six months</div>
             </div>
-            <span className="chip live">+24.8% MoM</span>
           </div>
-
-          <div className="svg-chart-container" style={{ marginTop: '12px' }}>
-            <svg width="100%" height="100%" viewBox="0 0 500 150" preserveAspectRatio="none">
-              <defs>
-                <linearGradient id="growthGradSuper" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent, #3b82f6)" stopOpacity="0.25" />
-                  <stop offset="100%" stopColor="var(--accent, #3b82f6)" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
-              {/* Grid Lines */}
-              <line x1="0" y1="35" x2="500" y2="35" stroke="var(--line)" strokeDasharray="3 3" />
-              <line x1="0" y1="75" x2="500" y2="75" stroke="var(--line)" strokeDasharray="3 3" />
-              <line x1="0" y1="115" x2="500" y2="115" stroke="var(--line)" strokeDasharray="3 3" />
-
-              {/* Area & Line */}
-              <path
-                d="M 0,120 Q 80,105 160,80 T 320,55 T 500,20 L 500,150 L 0,150 Z"
-                fill="url(#growthGradSuper)"
-              />
-              <path
-                d="M 0,120 Q 80,105 160,80 T 320,55 T 500,20"
-                fill="none"
-                stroke="var(--accent, #3b82f6)"
-                strokeWidth="2.5"
-              />
-
-              {/* Data points */}
-              <circle cx="0" cy="120" r="3.5" fill="var(--accent, #3b82f6)" />
-              <circle cx="160" cy="80" r="3.5" fill="var(--accent, #3b82f6)" />
-              <circle cx="320" cy="55" r="3.5" fill="var(--accent, #3b82f6)" />
-              <circle cx="500" cy="20" r="4.5" fill="#fff" stroke="var(--accent, #3b82f6)" strokeWidth="2.5" />
-            </svg>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--ink-3)', marginTop: '8px' }}>
-            <span>May 2026</span>
-            <span>Jun 2026</span>
-            <span>Jul 2026</span>
-            <span>Aug 2026 (Live)</span>
+          <div
+            role="img"
+            aria-label={signupMonths.map((m) => `${m.label}: ${m.count}`).join(', ')}
+            style={{ display: 'flex', alignItems: 'flex-end', gap: '10px', height: '140px', marginTop: '14px' }}
+          >
+            {signupMonths.map((m) => (
+              <div key={m.key} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', height: '100%' }}>
+                <div style={{ flex: 1, width: '100%', display: 'flex', alignItems: 'flex-end' }}>
+                  <div
+                    title={`${m.count} new account${m.count === 1 ? '' : 's'}`}
+                    style={{
+                      width: '100%',
+                      height: `${(m.count / maxSignups) * 100}%`,
+                      minHeight: m.count > 0 ? '4px' : '0',
+                      background: 'var(--accent, #C05621)',
+                      borderRadius: '4px 4px 0 0',
+                    }}
+                  />
+                </div>
+                <span className="mono" style={{ fontSize: '11px', fontWeight: 600 }}>{m.count}</span>
+                <span style={{ fontSize: '11px', color: 'var(--ink-3)' }}>{m.label}</span>
+              </div>
+            ))}
           </div>
         </div>
 
-        {/* Global System Health Card */}
         <div className="chart-card">
           <div className="chart-card-head">
             <div>
-              <h3>System &amp; Security Health</h3>
-              <div className="hint">API uptime, MFA compliance &amp; latencies</div>
+              <h3>Account security</h3>
+              <div className="hint">2FA use and accounts needing attention</div>
             </div>
-            <span className="chip live">99.98%</span>
           </div>
-
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '12px' }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                <span>Auth API Cluster (Global)</span>
-                <span style={{ color: 'var(--green)', fontWeight: 600 }}>Operational</span>
-              </div>
-              <div className="bar"><i style={{ width: '99%', background: 'var(--green)' }} /></div>
-            </div>
-
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                <span>3D Spec &amp; Mesh Validator</span>
-                <span style={{ color: 'var(--green)', fontWeight: 600 }}>Optimal (0 errors)</span>
-              </div>
-              <div className="bar"><i style={{ width: '100%', background: 'var(--green)' }} /></div>
-            </div>
-
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                <span>Amazon S3 Asset Bucket</span>
-                <span style={{ color: 'var(--blue)', fontWeight: 600 }}>Sync Active</span>
-              </div>
-              <div className="bar"><i style={{ width: '92%', background: 'var(--blue)' }} /></div>
-            </div>
-
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
-                <span>MFA Adoption Rate</span>
+                <span>Accounts with 2FA</span>
                 <span className="mono" style={{ fontSize: '11px' }}>
-                  {Math.round((mfaEnforcedUsers / (totalUsers || 1)) * 100)}% ({mfaEnforcedUsers}/{totalUsers})
+                  {mfaPct}% ({mfaEnforcedUsers}/{totalUsers})
                 </span>
               </div>
-              <div className="bar"><i style={{ width: `${Math.round((mfaEnforcedUsers / (totalUsers || 1)) * 100)}%`, background: 'var(--purple)' }} /></div>
+              <div className="bar"><i style={{ width: `${mfaPct}%`, background: 'var(--purple)' }} /></div>
             </div>
+            {[
+              { label: 'Failed sign-ins (last 24 h)', value: failedLogins },
+              { label: 'Locked or suspended accounts', value: lockedOrSuspended },
+              { label: 'Waiting for email verification', value: pendingVerification },
+            ].map((row) => (
+              <div key={row.label} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
+                <span>{row.label}</span>
+                <span className="mono" style={{ fontWeight: 600, color: row.value > 0 ? 'var(--clay, #B23B2E)' : 'var(--ink-2)' }}>
+                  {row.value}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
       </div>
@@ -270,8 +258,8 @@ export const SuperAdminDashboard: React.FC = () => {
       <div className="card" style={{ padding: '20px', marginBottom: '24px' }}>
         <div className="sechead" style={{ marginBottom: '14px' }}>
           <div>
-            <h2 style={{ fontSize: '15px' }}>Enterprise Tenant Workspaces</h2>
-            <div className="hint">Active client organizations and resource allocation</div>
+            <h2 style={{ fontSize: '15px' }}>Workspaces</h2>
+            <div className="hint">Client organizations and their members</div>
           </div>
           <div className="sp" />
           <Link to="/super-admin/users" className="btn btn-sec" style={{ height: '28px', fontSize: '12px' }}>
@@ -283,17 +271,15 @@ export const SuperAdminDashboard: React.FC = () => {
           <table className="tbl">
             <thead>
               <tr>
-                <th>Workspace Organization</th>
-                <th>Domain</th>
-                <th>Allocated Seats</th>
-                <th>3D Models</th>
-                <th>Storage</th>
-                <th>Status</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
+                <th>Workspace</th>
+                <th>Plan</th>
+                <th>Admins</th>
+                <th>Users</th>
+                <th>Created</th>
               </tr>
             </thead>
             <tbody>
-              {organizations.map((org: any) => (
+              {organizations.map((org) => (
                 <tr key={org.id}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -315,19 +301,11 @@ export const SuperAdminDashboard: React.FC = () => {
                       <span style={{ fontWeight: 600 }}>{org.name}</span>
                     </div>
                   </td>
-                  <td className="mono" style={{ fontSize: '12px' }}>{org.domain}</td>
-                  <td>{org.seats} seats</td>
-                  <td>{org.modelsCount || 6} models</td>
-                  <td className="mono" style={{ fontSize: '12px' }}>{org.storageGb} GB</td>
-                  <td>
-                    <span className="chip live" style={{ textTransform: 'capitalize' }}>
-                      {org.status || 'Active'}
-                    </span>
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <Link to="/projects" className="btn btn-sec" style={{ height: '26px', fontSize: '11px', padding: '0 8px' }}>
-                      Open Studio
-                    </Link>
+                  <td>{org.plan || '—'}</td>
+                  <td>{membersOf(org).filter((u) => u.roleType === 'ADMIN').length}</td>
+                  <td>{membersOf(org).filter((u) => u.roleType === 'USER').length}</td>
+                  <td className="mono" style={{ fontSize: '12px' }}>
+                    {org.createdAt ? new Date(org.createdAt).toLocaleDateString() : '—'}
                   </td>
                 </tr>
               ))}

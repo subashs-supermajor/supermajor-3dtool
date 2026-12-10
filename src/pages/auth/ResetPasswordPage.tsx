@@ -14,7 +14,7 @@ export const ResetPasswordPage: React.FC = () => {
   const location = useLocation();
 
   const queryParams = new URLSearchParams(location.search);
-  const token = queryParams.get('token') || 'demo_reset_token';
+  const token = queryParams.get('token') || '';
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');

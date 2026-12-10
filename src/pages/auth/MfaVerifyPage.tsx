@@ -67,7 +67,7 @@ export const MfaVerifyPage: React.FC = () => {
           <BoxIcon size={22} />
         </div>
         <div className="hint">
-          {useBackup ? 'Backup codes were provided during 2FA activation' : 'Demo OTP: Enter any 6 digits (e.g. 123456)'}
+          {useBackup ? 'Use one of the recovery codes you saved when you turned on 2FA' : 'Open your authenticator app and enter the current 6-digit code for Super Major'}
         </div>
       </div>
 

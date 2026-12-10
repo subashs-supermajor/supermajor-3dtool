@@ -278,38 +278,32 @@ export const deleteExperienceRecord = async (experienceId: string): Promise<bool
  */
 
 export const saveWorkspaceSettingsToDynamo = async (
-  settings: Partial<WorkspaceSettingsRecord>
+  settings: Partial<WorkspaceSettingsRecord>,
+  workspaceId: string = 'default'
 ): Promise<{ success: boolean; settings: WorkspaceSettingsRecord; dynamoSuccess: boolean; error?: string }> => {
   const { dynamoExperiencesTable } = getAwsConfig();
   const client = createDynamoClient();
+  const cacheKey = `workspace_settings_${workspaceId}`;
+  const previous: Partial<WorkspaceSettingsRecord> = getFromLocalCache(dynamoExperiencesTable, cacheKey) || {};
 
   const fullSettings: WorkspaceSettingsRecord = {
-    workspaceId: 'default',
-    workspaceName: settings.workspaceName || 'Aerobar Eyewear',
-    workspaceSlug: settings.workspaceSlug || 'aerobar',
-    watermark: settings.watermark ?? true,
-    publicShare: settings.publicShare ?? true,
-    embedDomains: settings.embedDomains || [],
-    budgets: settings.budgets || {
-      Eyewear: 50000,
-      Watches: 75000,
-      Jewelry: 60000,
-      Handbags: 45000,
-      Footwear: 80000,
-      Other: 50000,
-    },
-    maxFileSize: settings.maxFileSize || 25,
-    brandTheme: settings.brandTheme || 'Adaptive Light',
-    apiKeys: settings.apiKeys || [
-      { id: 'k1', name: 'Shopify Storefront WebXR', key: 'sm_live_8f7b2c9e10a4b3d7', created: '2026-08-12' },
-    ],
+    workspaceName: '',
+    workspaceSlug: '',
+    watermark: true,
+    publicShare: true,
+    embedDomains: [],
+    budgets: {},
+    maxFileSize: 25,
+    apiKeys: [],
+    ...previous,
+    ...settings,
+    workspaceId,
     updatedAt: new Date().toISOString(),
     persistedInDynamo: false,
-    ...settings,
   };
 
   // Local storage cache write
-  saveToLocalCache(dynamoExperiencesTable, 'workspace_settings', fullSettings);
+  saveToLocalCache(dynamoExperiencesTable, cacheKey, fullSettings);
 
   if (!client) {
     return { success: true, settings: fullSettings, dynamoSuccess: false };
@@ -337,7 +331,7 @@ export const saveWorkspaceSettingsToDynamo = async (
     );
 
     fullSettings.persistedInDynamo = true;
-    saveToLocalCache(dynamoExperiencesTable, 'workspace_settings', fullSettings);
+    saveToLocalCache(dynamoExperiencesTable, cacheKey, fullSettings);
     return { success: true, settings: fullSettings, dynamoSuccess: true };
   } catch (err: any) {
     console.warn(`[DynamoDB] Failed to save workspace settings to ${dynamoExperiencesTable}:`, err?.message || err);
@@ -345,21 +339,22 @@ export const saveWorkspaceSettingsToDynamo = async (
   }
 };
 
-export const getWorkspaceSettingsFromDynamo = async (): Promise<WorkspaceSettingsRecord | null> => {
+export const getWorkspaceSettingsFromDynamo = async (workspaceId: string = 'default'): Promise<WorkspaceSettingsRecord | null> => {
   const { dynamoExperiencesTable } = getAwsConfig();
   const client = createDynamoClient();
+  const cacheKey = `workspace_settings_${workspaceId}`;
 
-  const cached = getFromLocalCache(dynamoExperiencesTable, 'workspace_settings');
+  const cached = getFromLocalCache(dynamoExperiencesTable, cacheKey);
 
   if (!client) {
     return cached;
   }
 
   const candidateKeys = [
-    { workspaceId: 'default' },
-    { id: 'workspace_default' },
-    { pk: 'WORKSPACE#default' },
-    { experienceId: 'workspace_default' },
+    { workspaceId },
+    { id: `workspace_${workspaceId}` },
+    { pk: `WORKSPACE#${workspaceId}` },
+    { experienceId: `workspace_${workspaceId}` },
   ];
 
   for (const key of candidateKeys) {
@@ -374,9 +369,9 @@ export const getWorkspaceSettingsFromDynamo = async (): Promise<WorkspaceSetting
       if (res.Item) {
         const item = unmarshall(res.Item) as any;
         const record: WorkspaceSettingsRecord = {
-          workspaceId: item.workspaceId || 'default',
-          workspaceName: item.workspaceName || 'Aerobar Eyewear',
-          workspaceSlug: item.workspaceSlug || 'aerobar',
+          workspaceId: item.workspaceId || workspaceId,
+          workspaceName: item.workspaceName || '',
+          workspaceSlug: item.workspaceSlug || '',
           watermark: item.watermark ?? true,
           publicShare: item.publicShare ?? true,
           embedDomains: item.embedDomains || [],
@@ -387,7 +382,7 @@ export const getWorkspaceSettingsFromDynamo = async (): Promise<WorkspaceSetting
           updatedAt: item.updatedAt || new Date().toISOString(),
           persistedInDynamo: true,
         };
-        saveToLocalCache(dynamoExperiencesTable, 'workspace_settings', record);
+        saveToLocalCache(dynamoExperiencesTable, cacheKey, record);
         return record;
       }
     } catch {

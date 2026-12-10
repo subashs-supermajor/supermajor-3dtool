@@ -75,3 +75,53 @@ export function applySharedOrbitControls(
     mv.style.touchAction = cfg.touchAction;
   }
 }
+
+const GLIDE_DECAY_MS = 140; // higher = slower, softer camera ease
+const GLIDE_DURATION_MS = 1800;
+const glideTimers = new WeakMap<object, number>();
+
+/**
+ * Slow the camera's interpolation while it glides to a hotspot view, then put
+ * the normal (snappy) orbit feel back. Call this right before setting
+ * cameraTarget / cameraOrbit. Dragging the model ends the glide immediately.
+ */
+export function beginSmoothGlide(mv: any) {
+  if (!mv) return;
+  const normal = SHARED_ORBIT_CONFIG.interpolationDecay;
+  const restore = () => {
+    mv.interpolationDecay = normal;
+    mv.setAttribute?.('interpolation-decay', String(normal));
+    mv.removeEventListener?.('pointerdown', restore);
+    const t = glideTimers.get(mv);
+    if (t) window.clearTimeout(t);
+    glideTimers.delete(mv);
+  };
+  const prev = glideTimers.get(mv);
+  if (prev) window.clearTimeout(prev);
+  mv.interpolationDecay = GLIDE_DECAY_MS;
+  mv.setAttribute?.('interpolation-decay', String(GLIDE_DECAY_MS));
+  mv.addEventListener?.('pointerdown', restore, { once: true });
+  glideTimers.set(mv, window.setTimeout(restore, GLIDE_DURATION_MS));
+}
+
+/**
+ * Rewrite an orbit string ("<theta> <phi> <radius>", deg or rad) so the horizontal
+ * angle takes the SHORTEST way round from where the camera is now. Without this,
+ * going from 350° to 10° spins the model nearly a full turn.
+ */
+export function shortestOrbit(mv: any, orbit: string): string {
+  try {
+    const parts = orbit.trim().split(/\s+/);
+    const m = /^(-?[\d.]+)(deg|rad)$/.exec(parts[0] || '');
+    const cur = mv?.getCameraOrbit?.();
+    if (!m || !cur || !Number.isFinite(cur.theta)) return orbit;
+    const unitRad = m[2] === 'rad';
+    let target = unitRad ? parseFloat(m[1]) : (parseFloat(m[1]) * Math.PI) / 180;
+    const TAU = Math.PI * 2;
+    target += Math.round((cur.theta - target) / TAU) * TAU;
+    parts[0] = unitRad ? `${target}rad` : `${(target * 180) / Math.PI}deg`;
+    return parts.join(' ');
+  } catch {
+    return orbit;
+  }
+}

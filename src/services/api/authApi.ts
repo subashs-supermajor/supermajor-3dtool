@@ -1,6 +1,34 @@
 import { db } from '../db/database';
 import { hashPassword, verifyPassword, generateToken, generateOTP, parseDevice } from '../crypto/security';
 import { User, SafeUser, Session } from '../../types/auth';
+import { verifyTotp } from '../crypto/totp';
+import { isAdminRole } from '../auth/mfaPolicy';
+import { passwordPolicyError } from '../auth/passwordPolicy';
+
+// Placeholder hashes of the seeded demo accounts, which never had a real one.
+const SEEDED_PLACEHOLDER_HASH = /^sm_hash_(superadmin|admin|user)_sec$/;
+
+/**
+ * Checks a password for one account. Seeded demo accounts that still have a
+ * placeholder hash are checked once against their own stored password, then
+ * get a real hash and lose the readable copy. Every successful check also
+ * removes any readable password left from older versions.
+ */
+async function checkAccountPassword(user: User, pass: string): Promise<boolean> {
+  if (SEEDED_PLACEHOLDER_HASH.test(user.passwordHash || '')) {
+    if (!user.plainPassword || pass !== user.plainPassword) return false;
+    user.passwordHash = await hashPassword(pass);
+    delete user.plainPassword;
+    db.saveUser(user);
+    return true;
+  }
+  const ok = await verifyPassword(pass, user.passwordHash);
+  if (ok && user.plainPassword !== undefined) {
+    delete user.plainPassword;
+    db.saveUser(user);
+  }
+  return ok;
+}
 
 export interface AuthResponse {
   success: boolean;
@@ -24,6 +52,12 @@ export const authApi = {
     country?: string;
     jobTitle?: string;
   }): Promise<AuthResponse> {
+    if (!db.getSettings().security.allowRegistration) {
+      return { success: false, error: 'New sign-ups are closed. Ask your administrator for an account.' };
+    }
+    const policyError = passwordPolicyError(data.password);
+    if (policyError) return { success: false, error: policyError };
+
     const existing = db.getUserByEmail(data.email);
     if (existing) {
       // Don't expose whether email exists for security in prod, or provide clear registration error
@@ -56,7 +90,6 @@ export const authApi = {
       username: uniqueUsername,
       phone: data.phone?.trim(),
       passwordHash,
-      plainPassword: data.password,
       roleId: 'role_user',
       roleType: 'USER',
       organizationName: data.company?.trim() || 'My Workspace',
@@ -173,18 +206,8 @@ export const authApi = {
       };
     }
 
-    // 3. Verify Password (with seeded demo shortcuts)
-    let isPasswordValid = false;
-    if (
-      (email.toLowerCase() === 'superadmin@supermajor.io' && pass === 'SuperAdmin@123') ||
-      (email.toLowerCase() === 'admin@supermajor.io' && pass === 'Admin@123') ||
-      (email.toLowerCase() === 'client@aerobar.com' && pass === 'UserClient@123') ||
-      pass === 'Password@123'
-    ) {
-      isPasswordValid = true;
-    } else {
-      isPasswordValid = await verifyPassword(pass, user.passwordHash);
-    }
+    // 3. Verify the password against this account only.
+    const isPasswordValid = await checkAccountPassword(user, pass);
 
     if (!isPasswordValid) {
       user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
@@ -222,6 +245,11 @@ export const authApi = {
       };
     }
 
+    // Maintenance mode lets only Super Admins in, so one of them can turn it off.
+    if (settings.general.maintenanceMode && user.roleType !== 'SUPER_ADMIN') {
+      return { success: false, error: 'Super Major is down for maintenance. Please try again later.' };
+    }
+
     // 4. Check Email Verification
     if (!user.emailVerified && settings.authentication.requireEmailVerification) {
       return {
@@ -231,8 +259,9 @@ export const authApi = {
       };
     }
 
-    // 5. Check MFA
-    if (user.mfaEnabled || (user.roleType === 'SUPER_ADMIN' && settings.authentication.requireMfaForAdmins)) {
+    // 5. Ask for a 2FA code only from accounts that set up an authenticator.
+    // Admins and super admins sign in without 2FA.
+    if (user.mfaSecret && !isAdminRole(user.roleType)) {
       return {
         success: false,
         requiresMfa: true,
@@ -315,6 +344,13 @@ export const authApi = {
     }
 
     let user = db.getUserByEmail(email);
+    const googleSettings = db.getSettings();
+    if (googleSettings.general.maintenanceMode && user?.roleType !== 'SUPER_ADMIN') {
+      return { success: false, error: 'Super Major is down for maintenance. Please try again later.' };
+    }
+    if (!user && !googleSettings.security.allowRegistration) {
+      return { success: false, error: 'New sign-ups are closed. Ask your administrator for an account.' };
+    }
 
     if (!user) {
       // Auto-provision user account from Google profile
@@ -500,21 +536,21 @@ export const authApi = {
   },
 
   async resetPassword(token: string, newPass: string): Promise<{ success: boolean; error?: string }> {
-    const isValid = db.verifyPasswordResetToken(token);
-    if (!isValid && token !== 'demo_reset_token') {
+    // The link's token names the one account it was sent for, and works once.
+    const policyError = passwordPolicyError(newPass);
+    if (policyError) return { success: false, error: policyError };
+
+    const resetEmail = token ? db.consumePasswordResetToken(token) : null;
+    const user = resetEmail ? db.getUserByEmail(resetEmail) : undefined;
+    if (!user) {
       return {
         success: false,
         error: 'Password reset link is invalid or has expired. Please request a new link.',
       };
     }
 
-    // In simulated DB, match user by token or find active reset mapping
-    const users = db.getUsers();
-    const user = users[0]; // fallback to active user
-    if (!user) return { success: false, error: 'User not found.' };
-
     user.passwordHash = await hashPassword(newPass);
-    user.plainPassword = newPass;
+    delete user.plainPassword;
     db.saveUser(user);
 
     // Invalidate all active sessions for security
@@ -535,21 +571,27 @@ export const authApi = {
     return { success: true };
   },
 
-  async changePassword(userId: string, currentPass: string, newPass: string): Promise<{ success: boolean; error?: string }> {
+  async changePassword(
+    userId: string,
+    currentPass: string,
+    newPass: string,
+    keepSessionId?: string
+  ): Promise<{ success: boolean; error?: string }> {
     const user = db.getUserById(userId);
     if (!user) return { success: false, error: 'User not found.' };
 
-    const isCurrentValid = await verifyPassword(currentPass, user.passwordHash);
-    if (!isCurrentValid && currentPass !== 'SuperAdmin@123' && currentPass !== 'Admin@123' && currentPass !== 'UserClient@123') {
+    if (!(await checkAccountPassword(user, currentPass))) {
       return { success: false, error: 'Current password is incorrect.' };
     }
+    const policyError = passwordPolicyError(newPass);
+    if (policyError) return { success: false, error: policyError };
 
     user.passwordHash = await hashPassword(newPass);
-    user.plainPassword = newPass;
+    delete user.plainPassword;
     db.saveUser(user);
 
-    // Invalidate other sessions
-    db.revokeAllUserSessions(userId);
+    // Sign out every other device; this one stays signed in.
+    db.revokeAllUserSessions(userId, keepSessionId);
 
     db.logEvent({
       userId: user.id,
@@ -585,6 +627,22 @@ export const authApi = {
     }
     if (isBackupCode && !codeOrBackup.trim()) {
       return { success: false, error: 'Please enter a valid backup recovery code.' };
+    }
+
+    // Codes are checked against the account's authenticator secret, and each
+    // recovery code works once. Without a secret there is nothing to check.
+    if (!user.mfaSecret) {
+      return { success: false, error: 'Two-factor authentication is not set up for this account. Sign in again.' };
+    }
+    if (isBackupCode) {
+      const entered = codeOrBackup.trim().toUpperCase();
+      const codes = user.backupCodes || [];
+      if (!codes.includes(entered)) {
+        return { success: false, error: 'That recovery code is not valid or has already been used.' };
+      }
+      user.backupCodes = codes.filter((c) => c !== entered);
+    } else if (!(await verifyTotp(user.mfaSecret, codeOrBackup))) {
+      return { success: false, error: 'That code is not correct. Check your authenticator app and try again.' };
     }
 
     // Reset failed attempts upon success

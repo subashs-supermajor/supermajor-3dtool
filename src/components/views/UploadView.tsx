@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { BoxIcon, UploadIcon, CheckCircleIcon, AlertTriangleIcon, AlertCircleIcon } from '../icons';
 import { useStore, GLTF_MODELS_BASE } from '../../state/store';
+import { uploadTooLargeMessage } from '../../utils/uploadLimit';
 import { useAuth } from '../../context/AuthContext';
 import { ValidationRuleResult } from '../../types';
 import { saveModelFile, registerLiveBlob } from '../../services/db/modelStorage';
@@ -25,7 +26,7 @@ export const UploadView: React.FC<UploadViewProps> = ({
   onSavedDraft,
   onOpenEditor,
 }) => {
-  const { projects, budgets, addBudget, addModelToProject, showToast } = useStore();
+  const { projects, budgets, addBudget, addModelToProject, showToast, showUnsupportedModal, maxUploadMb } = useStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadMvRef = useRef<any>(null);
 
@@ -37,7 +38,15 @@ export const UploadView: React.FC<UploadViewProps> = ({
 
   const handleFile = async (file: File) => {
     if (!/\.(glb|gltf)$/i.test(file.name)) {
-      showToast('Please select a .glb or .gltf file');
+      const projectColor = activeProject?.tint
+        ? `var(--${activeProject.tint}, var(--accent, #C05621))`
+        : 'var(--accent, #C05621)';
+      showUnsupportedModal(file.name, projectColor);
+      return;
+    }
+    const tooLarge = uploadTooLargeMessage(file, maxUploadMb);
+    if (tooLarge) {
+      showToast(tooLarge);
       return;
     }
     const name = file.name.replace(/\.(glb|gltf)$/i, '');

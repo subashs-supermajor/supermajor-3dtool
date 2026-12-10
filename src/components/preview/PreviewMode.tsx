@@ -3,12 +3,13 @@ import { ModelItem, SceneConfig } from '../../types';
 import { ChevronLeftIcon, ChevronDownIcon, EditIcon, BoxIcon } from '../icons';
 import { Menu } from '../common/Menu';
 import { ENVS, useStore } from '../../state/store';
+import { DEFAULT_EXPOSURE } from '../../utils/sceneDefaults';
 import { applyModelExplode } from '../../utils/explodeModel';
 import { getOrRestoreLiveBlobUrl, isLiveBlobUrl } from '../../services/db/modelStorage';
 import { createTransformedTexture } from '../../utils/textureTransform';
 import { getScopedHotspots, getHotspotRenderPosition, parseCoordString } from '../../utils/hotspotScope';
-import { applyPbrMaterialsToViewer, applyVariantColor, normalizeModelMaterials, resetModelMaterialsToInitial } from '../../utils/materialApply';
-import { SHARED_ORBIT_CONFIG, applySharedOrbitControls } from '../../constants/orbitConfig';
+import { applyPbrMaterialsToViewer, applyVariantColor, normalizeModelMaterials, resetModelMaterialsToInitial, initialMaterialKey } from '../../utils/materialApply';
+import { SHARED_ORBIT_CONFIG, applySharedOrbitControls, beginSmoothGlide, shortestOrbit } from '../../constants/orbitConfig';
 import { getEffectiveVariantSettings } from '../../utils/variantIsolation';
 import { resetModelTransforms } from '../../utils/animationEngine';
 import { copyToClipboard } from '../../utils/clipboard';
@@ -49,7 +50,10 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
     { text: 'Rename', run: onOpenRename },
     {
       text: 'Full screen',
-      run: () => document.getElementById('pvstage')?.requestFullscreen?.(),
+      run: () => {
+        const el = document.getElementById('pvstage') as any;
+        (el?.requestFullscreen || el?.webkitRequestFullscreen)?.call(el);
+      },
     },
     { sep: true },
     {
@@ -260,13 +264,13 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
         pmv.model.materials.forEach((mat: any, idx: number) => {
           if (!mat || mat.isLoaded === false) return;
           try {
-            const name = mat.name || `Material_${idx + 1}`;
+            // Keyed by position: several materials in one file can share a name.
             if (mat.pbrMetallicRoughness) {
-              initialMaterialsRef.current.set(name, {
+              initialMaterialsRef.current.set(initialMaterialKey(idx), {
                 baseColorFactor: mat.pbrMetallicRoughness.baseColorFactor ? [...mat.pbrMetallicRoughness.baseColorFactor] : null,
                 metallicFactor: mat.pbrMetallicRoughness.metallicFactor ?? 0,
                 roughnessFactor: mat.pbrMetallicRoughness.roughnessFactor ?? 0.5,
-                alphaMode: mat.alphaMode || 'OPAQUE',
+                alphaMode: mat.getAlphaMode?.() || mat.alphaMode || 'OPAQUE',
                 texture: mat.pbrMetallicRoughness.baseColorTexture?.texture || null,
               });
             }
@@ -336,6 +340,12 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
       if (!targetHotspot || !targetHotspot.position) return;
 
       focusedHotspotIdRef.current = activeHotspotId;
+      beginSmoothGlide(pmv);
+      if (targetHotspot.cameraOrbit) {
+        pmv.cameraTarget = targetHotspot.cameraTarget || 'auto auto auto';
+        pmv.cameraOrbit = shortestOrbit(pmv, targetHotspot.cameraOrbit);
+        return;
+      }
       pmv.cameraTarget = 'auto auto auto';
 
       const [hx, hy, hz] = parseCoordString(targetHotspot.position);
@@ -346,18 +356,19 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
       const dz = hasNormal ? nz : hz;
 
       if (dx === 0 && dy === 0 && dz === 0) {
-        pmv.cameraOrbit = '28deg 74deg 115%';
+        pmv.cameraOrbit = shortestOrbit(pmv, '28deg 74deg 115%');
       } else {
         const theta = Math.atan2(dx, dz) * (180 / Math.PI);
         const horiz = Math.hypot(dx, dz) || 1e-6;
         let phi = 90 - Math.atan2(dy, horiz) * (180 / Math.PI);
         phi = Math.min(Math.max(phi, 15), 90);
-        pmv.cameraOrbit = `${theta.toFixed(1)}deg ${phi.toFixed(1)}deg 115%`;
+        pmv.cameraOrbit = shortestOrbit(pmv, `${theta.toFixed(1)}deg ${phi.toFixed(1)}deg 115%`);
       }
     } else if (focusedHotspotIdRef.current) {
       focusedHotspotIdRef.current = null;
+      beginSmoothGlide(pmv);
       pmv.cameraTarget = 'auto auto auto';
-      pmv.cameraOrbit = '28deg 74deg auto';
+      pmv.cameraOrbit = shortestOrbit(pmv, '28deg 74deg auto');
     }
   }, [activeHotspotId, resolvedSrc]);
 
@@ -394,13 +405,14 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
       <div
         id="pvstage"
         className={`pvstage ${effectiveSettings.scene.mode === 'dark' ? 'dark' : ''}`}
-        style={{ background: (effectiveSettings.scene.bg && effectiveSettings.scene.bg !== '#FFFFFF' && effectiveSettings.scene.bg !== '#EDEDED') ? effectiveSettings.scene.bg : '#f4f3ef' }}
+        style={{ background: (effectiveSettings.scene.bg && (effectiveSettings.scene.bgType === 'solid' || (effectiveSettings.scene.bg !== '#FFFFFF' && effectiveSettings.scene.bg !== '#EDEDED'))) ? effectiveSettings.scene.bg : '#f4f3ef' }}
       >
         <model-viewer
           key={resolvedSrc || model?.id || 'pmv'}
           ref={pmvRef}
           id="pmv"
           src={resolvedSrc || undefined}
+          variant-name={activeVariantObj?.fileVariant || undefined}
           poster={activeVariantObj?.customImage || activeVariantObj?.thumbnail || activeVariantObj?.image || model.customImage || model.thumbnail || undefined}
           alt={model.name}
           camera-controls
@@ -416,7 +428,7 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
           }
           shadow-softness={effectiveSettings.scene.softness ?? 0.8}
           tone-mapping="neutral"
-          exposure={ibl?.on ? (effectiveSettings.scene.exposure || 1) * (envPreset.ev || 1) : 0.32}
+          exposure={ibl?.on ? (effectiveSettings.scene.exposure || DEFAULT_EXPOSURE) * (envPreset.ev || 1) : 0.32}
           environment-image={ibl?.on ? envPreset.img : 'neutral'}
           camera-target="auto auto auto"
           camera-orbit="28deg 74deg auto"
@@ -467,7 +479,7 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
                     className="hs-card"
                     style={{
                       width: h.cardWidth ? `${h.cardWidth}px` : '230px',
-                      fontFamily: h.fontFamily || "'Inter', sans-serif",
+                      fontFamily: "'Inter', sans-serif",
                     }}
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -491,12 +503,11 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
                     )}
 
                     <div className="hs-card-head">
-                      <span className="hs-badge">#{i + 1}</span>
                       <span
                         className="hs-card-title"
                         style={{
                           fontSize: h.titleFontSize ? `${h.titleFontSize}px` : '12px',
-                          fontFamily: h.fontFamily || 'inherit',
+                          fontFamily: "'Inter', sans-serif",
                         }}
                       >
                         {h.label || `Hotspot #${i + 1}`}
@@ -519,18 +530,14 @@ export const PreviewMode: React.FC<PreviewModeProps> = ({
                         className="hs-card-body"
                         style={{
                           fontSize: h.fontSize ? `${h.fontSize}px` : '11px',
-                          fontFamily: h.fontFamily || 'inherit',
+                          fontFamily: "'Inter', sans-serif",
                           whiteSpace: 'pre-wrap',
                           wordBreak: 'break-word',
                         }}
                       >
                         {h.description}
                       </div>
-                    ) : (
-                      <div className="hs-card-empty">
-                        Interactive 3D feature annotation.
-                      </div>
-                    )}
+                    ) : null}
 
                     {/* Optional Interactive CTA Button */}
                     {h.buttonText && (

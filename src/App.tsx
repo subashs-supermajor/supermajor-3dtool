@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { isChunkLoadError, reloadForNewVersion } from './utils/chunkReload';
+import { AppErrorBoundary } from './components/common/AppErrorBoundary';
 
 // Helper for lazy loading named exports
 const lazyNamed = <T extends Record<string, any>, K extends keyof T>(
@@ -50,11 +51,11 @@ const NotFoundPage = lazyNamed(() => import('./pages/common/NotFoundPage'), 'Not
 // Studio 3D Workspace
 const StudioWorkspacePage = lazyNamed(() => import('./pages/studio/StudioWorkspacePage'), 'StudioWorkspacePage');
 const PublishedModelPage = lazyNamed(() => import('./pages/common/PublishedModelPage'), 'PublishedModelPage');
-const ProductExperiencePage = lazyNamed(() => import('./pages/common/ProductExperiencePage'), 'ProductExperiencePage');
+
 
 // Layout & Route Guards
 import { AdminLayout } from './components/layout/AdminLayout';
-import { PublicRoute, ProtectedRoute, RoleRoute } from './components/auth/ProtectedRoute';
+import { PublicRoute, ProtectedRoute, RoleRoute, PermissionRoute } from './components/auth/ProtectedRoute';
 import { getRoleHome } from './utils/authRedirect';
 
 export const App: React.FC = () => {
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
   };
 
   return (
+    <AppErrorBoundary>
     <Suspense fallback={null}>
       <Routes>
       {/* ── PUBLIC AUTHENTICATION ROUTES ── */}
@@ -109,10 +111,7 @@ export const App: React.FC = () => {
       <Route path="/e/:modelId" element={<PublishedModelPage />} />
       <Route path="/experience/:modelId" element={<PublishedModelPage />} />
       <Route path="/:username/:projectSlug" element={<PublishedModelPage />} />
-
-      {/* ── PUBLIC AR PRODUCT EXPERIENCE (furniture placement / appliance fit check) ── */}
-      <Route path="/try/p/:pubId" element={<ProductExperiencePage />} />
-      <Route path="/try/:productId" element={<ProductExperiencePage />} />
+      <Route path="/:username/:projectSlug/:modelSlug" element={<PublishedModelPage />} />
 
       {/* ── ERROR & ACCESS RESTRICTION ROUTES ── */}
       <Route path="/403" element={<ForbiddenPage />} />
@@ -214,7 +213,9 @@ export const App: React.FC = () => {
           path="/admin/users"
           element={
             <RoleRoute allowedRoles={['ADMIN', 'SUPER_ADMIN']}>
-              <AdminUsersPage />
+              <PermissionRoute category="users" action="view">
+                <AdminUsersPage />
+              </PermissionRoute>
             </RoleRoute>
           }
         />
@@ -222,7 +223,9 @@ export const App: React.FC = () => {
           path="/admin/projects"
           element={
             <RoleRoute allowedRoles={['ADMIN', 'SUPER_ADMIN']}>
-              <AdminProjectsPage />
+              <PermissionRoute category="projects" action="view">
+                <AdminProjectsPage />
+              </PermissionRoute>
             </RoleRoute>
           }
         />
@@ -230,7 +233,9 @@ export const App: React.FC = () => {
           path="/admin/audit-logs"
           element={
             <RoleRoute allowedRoles={['ADMIN', 'SUPER_ADMIN']}>
-              <SuperAdminAuditLogsPage />
+              <PermissionRoute category="reports" action="view">
+                <SuperAdminAuditLogsPage />
+              </PermissionRoute>
             </RoleRoute>
           }
         />
@@ -256,7 +261,9 @@ export const App: React.FC = () => {
           path="/settings"
           element={
             <RoleRoute allowedRoles={['USER', 'ADMIN', 'SUPER_ADMIN']}>
-              <SettingsPage />
+              <PermissionRoute category="settings" action="view">
+                <SettingsPage />
+              </PermissionRoute>
             </RoleRoute>
           }
         />
@@ -269,5 +276,6 @@ export const App: React.FC = () => {
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   </Suspense>
+    </AppErrorBoundary>
   );
 };

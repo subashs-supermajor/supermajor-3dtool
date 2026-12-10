@@ -261,7 +261,7 @@ export const INITIAL_SETTINGS: SystemSettings = {
     maxLoginAttempts: 5,
     accountLockoutDurationMinutes: 30,
     sessionTimeoutMinutes: 1440,
-    requireMfaForAdmins: true,
+    requireMfaForAdmins: false,
     requireEmailVerification: true,
   },
   security: {

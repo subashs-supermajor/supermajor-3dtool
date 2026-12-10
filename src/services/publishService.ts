@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Publish service.
  *
  * Publishing serializes the COMPLETE project (every model + each model's full
@@ -19,7 +19,9 @@ import { getModelFile, saveJSONRecord, getJSONRecord, saveModelFile, getOrRestor
 import { db } from './db/database';
 import { getAwsConfig } from './aws/awsConfig';
 import { sha256Hex } from '../utils/sha256';
-import { slugify, sanitizeUsername, resolveUniqueSlug, getPublicProjectUrl } from '../utils/slugify';
+import { slugify, sanitizeUsername, resolveUniqueSlug, getPublicProjectUrl, getPublishedModelSlugs } from '../utils/slugify';
+
+export { getPublishedModelSlugs };
 import { bakeGlbWithConfig } from '../utils/glbBaker';
 
 const API_BASE = ((import.meta as any).env?.VITE_PUBLISH_API_URL || '/api').replace(/\/+$/, '');
@@ -51,6 +53,9 @@ function unusablePublicBase(base: string, bucket?: string): string | null {
 }
 
 let warnedPublicBase = false;
+
+/** Public address of the published-files bucket (used to recover published 3D files). */
+export const getS3PublicBase = (): string => s3PublicBase();
 
 function s3PublicBase(): string {
   const env = (import.meta as any).env || {};
@@ -240,6 +245,8 @@ export interface PublishedModel {
   thumbnail?: string;
   customImage?: string;
   isDefault: boolean;
+  /** Name of this model in the public link; missing in snapshots published before model links existed. */
+  slug?: string;
   assets: {
     base: PublishedAssetRef;
     variants: Record<string, PublishedAssetRef>;
@@ -272,11 +279,19 @@ export interface PublishedProject {
   models: PublishedModel[];
   publishedBy?: { id?: string; email?: string; name?: string };
   isPrivateRestrictOn?: boolean;
+  /** Which entries show on the published page; unset entries count as on. */
+  viewerModes?: {
+    viewer3d?: boolean;
+    arView?: boolean;
+    virtualTryOn?: boolean;
+  };
   workspaceOwnerKey?: string;
 }
 
 export interface PublishResult {
   publicUrl: string;
+  /** Model id → its fixed name in the public link. */
+  modelSlugs?: Record<string, string>;
   canonicalUrl?: string;
   ownerUsername?: string;
   projectSlug?: string;
@@ -545,11 +560,35 @@ async function serializeProject(
   // the same person never gets a second username folder), see resolveOwnerFolder.
   const needsIndex = !project.ownerUsername || !project.projectSlug;
   const existingIndex: Record<string, any> = needsIndex ? await fetchPublishedIndex().catch(() => ({})) : {};
-  const ownerUsername = project.ownerUsername || resolveOwnerFolder(currentUser, existingIndex);
+
+  // Already published but the link name wasn't kept on the project (projects
+  // published before it was saved): reuse the folder of its last publication,
+  // so an update never moves the project to a new link.
+  let previousFolder: { ownerUsername?: string; projectSlug?: string } | null = null;
+  if (!project.projectSlug) {
+    const prev =
+      lastPublishSnapshotMap.get(project.id)?.payload ||
+      (await getJSONRecord<PublishedProject>(`published_project::${project.id}`).catch(() => null));
+    if (prev?.projectSlug && prev?.ownerUsername) {
+      previousFolder = { ownerUsername: prev.ownerUsername, projectSlug: prev.projectSlug };
+    } else {
+      const entry = existingIndex[project.id];
+      const pubKey = entry && typeof entry === 'object' ? entry.pubKey : null;
+      const parts = typeof pubKey === 'string' ? pubKey.split('/') : [];
+      if (parts.length === 2 && parts[0] && parts[1] && !pubKey.startsWith('projects/')) {
+        previousFolder = { ownerUsername: parts[0], projectSlug: parts[1] };
+      }
+    }
+  }
+
+  const ownerUsername =
+    project.ownerUsername || previousFolder?.ownerUsername || resolveOwnerFolder(currentUser, existingIndex);
 
   // If the project already has an assigned projectSlug, preserve it — never
   // re-run resolveUniqueSlug on updates (that's an initial-publish-only step).
-  let projectSlug = project.projectSlug;
+  let projectSlug =
+    project.projectSlug ||
+    (previousFolder && previousFolder.ownerUsername === ownerUsername ? previousFolder.projectSlug : undefined);
   if (!projectSlug) {
     projectSlug = resolveUniqueSlug(
       slugify(project.name) || project.id,
@@ -580,6 +619,16 @@ async function serializeProject(
   const arJobs: Array<() => Promise<void>> = [];
   const usedModelSlugs = new Set<string>();
 
+  // A model keeps the link name it got on its first publish. Reserve those
+  // first so a newly added model can never take an existing model's name.
+  const keptModelSlugs = new Map<string, string>();
+  for (const m of models) {
+    if (m.publicSlug && !usedModelSlugs.has(m.publicSlug)) {
+      usedModelSlugs.add(m.publicSlug);
+      keptModelSlugs.set(m.id, m.publicSlug);
+    }
+  }
+
   const uniqueModelSlug = (name: string, id: string) => {
     const base = slugify(name) || slugify(id) || 'model';
     let candidate = base;
@@ -598,7 +647,7 @@ async function serializeProject(
     }
 
     const isDefaultModel = m.id === models[0].id;
-    const modelSlug = uniqueModelSlug(m.name, m.id);
+    const modelSlug = keptModelSlugs.get(m.id) || uniqueModelSlug(m.name, m.id);
 
     // Deep copy — every setting verbatim — minus `versions`, which is the
     // editor's local undo-history snapshots and has no meaning to the viewer
@@ -762,6 +811,7 @@ async function serializeProject(
       thumbnail: m.thumbnail,
       customImage: m.customImage,
       isDefault: isDefaultModel,
+      slug: modelSlug,
       assets: { base: baseRef, variants: variantAssets },
       cfg: publishedCfg,
     };
@@ -823,6 +873,7 @@ async function serializeProject(
         }
       : undefined,
     isPrivateRestrictOn: Boolean(project.isPrivateRestrictOn),
+    viewerModes: project.viewerModes,
     workspaceOwnerKey: currentUser?.id || currentUser?.email || project.ownerUsername || 'guest_user',
   };
 
@@ -939,7 +990,7 @@ async function backendPublish(
     urls[key] = (await res.json()).url;
   }
 
-  (payload as any).__applyUrls(urls);
+  (payload as any).__applyUrls?.(urls);
   delete (payload as any).__applyUrls;
 
   let res: Response;
@@ -1037,7 +1088,9 @@ async function clientPublish(
     urls[key] = `${mode.publicBase}/${key}`;
   }
 
-  (payload as any).__applyUrls(urls);
+  // Only a real serializeProject() snapshot carries this; a metadata-only
+  // republish (nothing to upload) has nothing for it to apply.
+  (payload as any).__applyUrls?.(urls);
   delete (payload as any).__applyUrls;
 
   // All assets are uploaded. Now write project.json as the last step, so the
@@ -1126,6 +1179,7 @@ async function clientPublish(
     canonicalUrl,
     ownerUsername: payload.ownerUsername,
     projectSlug: payload.projectSlug,
+    modelSlugs: getPublishedModelSlugs(payload.models),
     configUrl: `${mode.publicBase}/${configKey}`,
     version: payload.version,
     publishedAt: payload.publishedAt,
@@ -1381,6 +1435,7 @@ export async function publishProjectLocally(
     canonicalUrl,
     ownerUsername: payload.ownerUsername,
     projectSlug: payload.projectSlug,
+    modelSlugs: getPublishedModelSlugs(payload.models),
     configUrl: `local://published_project::${projectId}`,
     version: payload.version,
     revision: payload.revision,
@@ -1443,12 +1498,58 @@ export async function retryPublishToS3(
   return publishProjectToS3(snapshot, currentUser);
 }
 
+/**
+ * Updates only top-level fields of an already-published project — e.g.
+ * `viewerModes` (3D Viewer / AR View / Virtual Try On) or `isPrivateRestrictOn`
+ * — without re-baking, re-hashing or re-uploading any 3D file or image.
+ *
+ * `createPublishedSnapshot` (used by a normal publish) rebuilds every model's
+ * GLB from scratch and re-hashes it, which is the slow part of publishing and
+ * is pointless for a toggle that changes nothing about the 3D content. This
+ * instead reuses the already-published payload — which already has every
+ * asset's real URL — and only replaces `patch`'s fields, so the only actual
+ * work is writing the one small project.json file.
+ *
+ * Returns null when nothing has been published yet, so the caller can fall
+ * back to a normal publish (the one case where there is nothing to patch).
+ */
+export async function republishProjectMetadata(
+  projectId: string,
+  patch: Partial<Pick<PublishedProject, 'viewerModes' | 'isPrivateRestrictOn'>>,
+  currentUser?: { id?: string; email?: string; firstName?: string; lastName?: string }
+): Promise<{ result: PublishResult; payload: PublishedProject } | null> {
+  const existing = lastPublishSnapshotMap.get(projectId)?.payload
+    ?? (await getJSONRecord<{ payload: PublishedProject }>(`publish_snapshot_meta::${projectId}`))?.payload
+    ?? (await getOfflinePublishedProject(projectId));
+  if (!existing) return null;
+
+  const payload: PublishedProject = { ...existing, ...patch, updatedAt: new Date().toISOString() };
+  const snapshot: PublishedSnapshot = { payload, uploads: [] };
+
+  // Kept in step with a real publish: the local copy updates first (instant),
+  // then the live one in the background — same two phases, just nothing to upload.
+  const local = await publishProjectLocally(snapshot, currentUser);
+  publishProjectToS3(snapshot, currentUser).catch((err) => {
+    console.warn('[republishProjectMetadata] Background publish failed:', err);
+  });
+  return local;
+}
+
 // ---------------------------------------------------------------------------
 
 const isValidPub = (json: any): json is PublishedProject =>
   json && json.schema === PUBLISHED_SCHEMA && Array.isArray(json.models);
 
-async function getJsonPublic(url: string): Promise<any | null> {
+/**
+ * Set when a public read failed because of the connection (offline, dropped,
+ * timed out, or the server was overloaded) rather than because the file isn't
+ * there. A slow phone network must not be mistaken for "not published".
+ */
+export interface RemoteFetchContext {
+  networkTrouble: boolean;
+}
+
+async function getJsonPublic(url: string, ctx?: RemoteFetchContext): Promise<any | null> {
   try {
     const res = await fetch(url, {
       cache: 'no-store',
@@ -1457,9 +1558,16 @@ async function getJsonPublic(url: string): Promise<any | null> {
         Pragma: 'no-cache',
       },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // 403/404 mean "no such file" on S3; these mean "try again later".
+      if (ctx && (res.status >= 500 || res.status === 408 || res.status === 429)) ctx.networkTrouble = true;
+      return null;
+    }
     return await res.json();
   } catch {
+    // The request itself failed (no connection, dropped, or the body never
+    // finished downloading).
+    if (ctx) ctx.networkTrouble = true;
     return null;
   }
 }
@@ -1483,18 +1591,18 @@ function resolvePubKeyFromIndexEntry(entry: any): string | null {
  * chain is respected. Never directly attempts `{id}/project.json` because `id` is
  * now a slug ("st-1/nike-shoe") not the S3 folder ("st-1/pub_ABC123").
  */
-async function directFetch(id: string): Promise<PublishedProject | null> {
+async function directFetch(id: string, ctx?: RemoteFetchContext): Promise<PublishedProject | null> {
   const base = s3PublicBase();
   if (!base) return null;
 
   const t = Date.now();
 
   // Always resolve via index.json — slug → publishId → project.json
-  const index = await getJsonPublic(`${base}/${INDEX_KEY}?_t=${t}`);
+  const index = await getJsonPublic(`${base}/${INDEX_KEY}?_t=${t}`, ctx);
   const entry = index && index[id];
   const pubKey = resolvePubKeyFromIndexEntry(entry);
   if (pubKey) {
-    const json = await getJsonPublic(`${base}/${pubKey}/project.json?_t=${t}`);
+    const json = await getJsonPublic(`${base}/${pubKey}/project.json?_t=${t}`, ctx);
     if (isValidPub(json)) return stripAssetVersionParams(json);
   }
 
@@ -1504,7 +1612,7 @@ async function directFetch(id: string): Promise<PublishedProject | null> {
     const slugEntry = slug && index && index[slug];
     const slugPubKey = resolvePubKeyFromIndexEntry(slugEntry);
     if (slugPubKey) {
-      const json = await getJsonPublic(`${base}/${slugPubKey}/project.json?_t=${t}`);
+      const json = await getJsonPublic(`${base}/${slugPubKey}/project.json?_t=${t}`, ctx);
       if (isValidPub(json)) return stripAssetVersionParams(json);
     }
   }
@@ -1513,13 +1621,13 @@ async function directFetch(id: string): Promise<PublishedProject | null> {
   // (e.g. "st-1/nike-shoe" before the publishId refactor, or legacy "projects/{id}/published")
   if (pubKey && !pubKey.includes('pub_')) {
     // Old-scheme pubKey "username/projectSlug" — try directly as S3 folder path
-    const json = await getJsonPublic(`${base}/${pubKey}/project.json?_t=${t}`);
+    const json = await getJsonPublic(`${base}/${pubKey}/project.json?_t=${t}`, ctx);
     if (isValidPub(json)) return stripAssetVersionParams(json);
   }
 
   // Last resort: legacy projectId-based path (pre-username scheme)
   if (!id.includes('/')) {
-    const json = await getJsonPublic(`${base}/${legacyPubPrefix(id)}/project.json?_t=${t}`);
+    const json = await getJsonPublic(`${base}/${legacyPubPrefix(id)}/project.json?_t=${t}`, ctx);
     if (isValidPub(json)) return stripAssetVersionParams(json);
   }
 
@@ -1592,7 +1700,21 @@ function getDefaultPublishedSceneConfig(modelSrc?: string, modelName?: string, m
  * Fetch a published project solely from remote S3 or backend server.
  * Returns null if not found or unavailable.
  */
-export async function fetchRemotePublishedProject(id: string): Promise<PublishedProject | null> {
+/**
+ * Same as fetchRemotePublishedProject, but also says whether a missing result
+ * may just be the connection (so the caller keeps waiting instead of showing
+ * "not published").
+ */
+export async function fetchRemotePublishedProjectDetailed(
+  id: string
+): Promise<{ project: PublishedProject | null; networkTrouble: boolean }> {
+  const ctx: RemoteFetchContext = { networkTrouble: false };
+  const project = await fetchRemotePublishedProject(id, ctx);
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  return { project, networkTrouble: !project && (ctx.networkTrouble || offline) };
+}
+
+export async function fetchRemotePublishedProject(id: string, ctx?: RemoteFetchContext): Promise<PublishedProject | null> {
   const t = Date.now();
   // 1. via the backend — skipped on S3 static hosting with a same-site "/api" base:
   // there is no server there, so the request can only 404 (as resolvePublishMode does).
@@ -1613,7 +1735,7 @@ export async function fetchRemotePublishedProject(id: string): Promise<Published
 
   // 2. direct from public S3
   try {
-    const direct = await directFetch(id);
+    const direct = await directFetch(id, ctx);
     if (direct) return direct;
   } catch {
     /* not found */
@@ -1930,6 +2052,7 @@ export async function resolveLocalOrSeedPublishedProject(id: string): Promise<Pu
       email: liveMatch?.ownerEmail,
     },
     isPrivateRestrictOn: Boolean(matchedProject?.isPrivateRestrictOn),
+    viewerModes: matchedProject?.viewerModes,
     workspaceOwnerKey: matchedOwner,
   };
 

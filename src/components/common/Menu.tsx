@@ -72,6 +72,9 @@ export const Menu: React.FC<MenuProps> = ({ isOpen, anchorEl, items, align = 'le
         if (item.sep) {
           return <div key={`sep-${index}`} className="msep" />;
         }
+        if (item.content) {
+          return <React.Fragment key={`content-${index}`}>{item.content}</React.Fragment>;
+        }
         if (item.label) {
           return (
             <div key={`label-${index}`} className="mlabel">

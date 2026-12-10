@@ -50,7 +50,6 @@ export const AdminUsersPage: React.FC = () => {
       await usersApi.createUser(currentUser, {
         ...formData,
         roleType: 'USER',
-        organizationName: currentUser.organizationName || 'Super Major Studios',
         status: 'ACTIVE',
       });
       showToast('Team member added');

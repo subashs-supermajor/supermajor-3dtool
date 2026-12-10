@@ -2,12 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db/database';
+import { INITIAL_SETTINGS } from '../../services/db/initialData';
 import { settingsApi } from '../../services/api/settingsApi';
 import { SystemSettings } from '../../types/auth';
 import { useStore } from '../../state/store';
 import {
   getAwsConfig,
   saveAwsConfig,
+  setSessionAwsCredentials,
   testS3Connection,
   testDynamoConnection,
   getIamPolicyJson,
@@ -68,10 +70,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
         maxUploadSizeMb: maxModelMb,
         dynamoExperiencesTable,
         dynamoAssetsTable,
-        accessKeyId: awsAccessKey,
-        secretAccessKey: awsSecretKey,
       });
-      showToast('System configuration & AWS S3/DynamoDB storage settings saved successfully');
+      showToast('System settings saved');
     } catch (err: any) {
       showToast(err.message || 'Failed to save settings');
     } finally {
@@ -92,9 +92,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
         maxUploadSizeMb: maxModelMb,
         dynamoExperiencesTable,
         dynamoAssetsTable,
-        accessKeyId: awsAccessKey,
-        secretAccessKey: awsSecretKey,
       });
+      setSessionAwsCredentials(awsAccessKey, awsSecretKey);
 
       const [s3Res, dynamoRes] = await Promise.all([
         testS3Connection(),
@@ -121,9 +120,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
   };
 
   const handleReset = () => {
-    const defaultSettings = db.getSettings();
-    setSettings(defaultSettings);
-    showToast('Settings reset to system defaults');
+    setSettings(JSON.parse(JSON.stringify(INITIAL_SETTINGS)));
+    showToast('Defaults restored. Click Save to apply them.');
   };
 
   return (
@@ -410,31 +408,6 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="settings-row" style={{ marginTop: '10px' }}>
-                <div className="settings-row-info">
-                  <div className="settings-row-title" style={{ color: 'var(--purple)' }}>
-                    Mandatory MFA for Admins
-                  </div>
-                  <div className="settings-row-desc">Enforce two-factor verification for all elevated roles</div>
-                </div>
-                <label className="settings-switch">
-                  <input
-                    type="checkbox"
-                    checked={settings.authentication.requireMfaForAdmins}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        authentication: {
-                          ...settings.authentication,
-                          requireMfaForAdmins: e.target.checked,
-                        },
-                      })
-                    }
-                  />
-                  <span className="settings-switch-slider" />
-                </label>
-              </div>
-
               <div className="settings-row">
                 <div className="settings-row-info">
                   <div className="settings-row-title">Email Verification</div>
@@ -472,6 +445,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
 
+              <fieldset disabled className="settings-coming-soon">
+                <legend>Coming soon</legend>
               <div className="settings-field">
                 <label>Application Platform Name</label>
                 <div className="settings-input-addon">
@@ -525,12 +500,13 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
 
+              </fieldset>
               <div className="settings-row" style={{ marginTop: '16px' }}>
                 <div className="settings-row-info">
                   <div className="settings-row-title" style={{ color: settings.general.maintenanceMode ? 'var(--red)' : 'var(--ink)' }}>
                     Platform Maintenance Mode
                   </div>
-                  <div className="settings-row-desc">Disable non-admin access and display maintenance splash screen</div>
+                  <div className="settings-row-desc">Only Super Admins can sign in while this is on</div>
                 </div>
                 <label className="settings-switch">
                   <input
@@ -561,6 +537,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
 
+              <fieldset disabled className="settings-coming-soon">
+                <legend>Coming soon</legend>
               <div className="settings-field">
                 <label>Whitelisted IP CIDR Ranges (One per line)</label>
                 <div className="settings-input-addon">
@@ -582,6 +560,7 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
 
+              </fieldset>
               <div className="settings-row">
                 <div className="settings-row-info">
                   <div className="settings-row-title">Public Self-Registration</div>
@@ -602,6 +581,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </label>
               </div>
 
+              <fieldset disabled className="settings-coming-soon">
+                <legend>Coming soon</legend>
               <div className="settings-row">
                 <div className="settings-row-info">
                   <div className="settings-row-title">Immutable Security Audit Logs</div>
@@ -641,6 +622,7 @@ export const SuperAdminSettingsPage: React.FC = () => {
                   <span className="settings-switch-slider" />
                 </label>
               </div>
+              </fieldset>
             </div>
           </div>
         )}
@@ -830,7 +812,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
                   </div>
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--ink-2)', marginTop: '6px' }}>
-                  Credentials can also be provided via <code>.env</code> (e.g. <code>VITE_AWS_ACCESS_KEY_ID</code>, <code>VITE_AWS_SECRET_ACCESS_KEY</code>).
+                  Used only for the connection test in this tab and never saved. Publishing uses the server's credentials
+                  (<code>server/.env</code>).
                 </div>
               </div>
             </div>
@@ -1018,6 +1001,8 @@ export const SuperAdminSettingsPage: React.FC = () => {
         {/* ── TAB 5: EMAIL SMTP DELIVERY ── */}
         {activeTab === 'email' && (
           <div style={{ maxWidth: '640px' }}>
+            <fieldset disabled className="settings-coming-soon">
+                <legend>Coming soon</legend>
             <div className="settings-card">
               <div className="settings-card-header">
                 <div>
@@ -1100,12 +1085,15 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
             </div>
+            </fieldset>
           </div>
         )}
 
         {/* ── TAB 6: ENTERPRISE SSO & WEBHOOKS ── */}
         {activeTab === 'integrations' && (
           <div style={{ maxWidth: '680px' }}>
+            <fieldset disabled className="settings-coming-soon">
+                <legend>Coming soon</legend>
             <div className="settings-card">
               <div className="settings-card-header">
                 <div>
@@ -1201,6 +1189,7 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
               </div>
             </div>
+            </fieldset>
           </div>
         )}
       </form>

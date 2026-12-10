@@ -3,6 +3,7 @@ import { SceneConfig } from '../../../types';
 import { CameraIcon, EyeIcon, EyeOffIcon } from '../../icons';
 import { useStore, DEFAULT_SAVED_VIEWS } from '../../../state/store';
 import { applyCameraSnapshot } from '../../../utils/cameraState';
+import { EditableSliderValue } from '../../common/EditableSliderValue';
 
 interface ViewInspectorProps {
   viewId: string;
@@ -152,9 +153,24 @@ export const ViewInspector: React.FC<ViewInspectorProps> = ({
           <div className="gh" style={{ fontSize: '10px' }}>Camera</div>
           <div className="row">
             <span className="lbl" style={{ fontSize: '10px' }}>Field of view</span>
-            <span className="val" style={{ fontSize: '10px' }}>{config.scene.fov || 29}°</span>
+            <EditableSliderValue
+              ariaLabel="Field of view value"
+              value={config.scene.fov || 29}
+              min={12}
+              max={90}
+              step={1}
+              suffix="°"
+              style={{ fontSize: '10px' }}
+              onChange={(v) =>
+                onUpdateConfig((c) => ({
+                  ...c,
+                  scene: { ...c.scene, fov: v },
+                }))
+              }
+            />
           </div>
           <input
+            aria-label="Field of view"
             type="range"
             min="12"
             max="90"
@@ -169,9 +185,24 @@ export const ViewInspector: React.FC<ViewInspectorProps> = ({
 
           <div className="row" style={{ marginTop: '12px' }}>
             <span className="lbl" style={{ fontSize: '10px' }}>Turntable</span>
-            <span className="val" style={{ fontSize: '10px' }}>{config.scene.turntable ?? 0}°</span>
+            <EditableSliderValue
+              ariaLabel="Turntable value"
+              value={config.scene.turntable ?? 0}
+              min={0}
+              max={360}
+              step={1}
+              suffix="°"
+              style={{ fontSize: '10px' }}
+              onChange={(v) =>
+                onUpdateConfig((c) => ({
+                  ...c,
+                  scene: { ...c.scene, turntable: v },
+                }))
+              }
+            />
           </div>
           <input
+            aria-label="Turntable"
             type="range"
             min="0"
             max="360"
@@ -187,6 +218,7 @@ export const ViewInspector: React.FC<ViewInspectorProps> = ({
           <div className="row" style={{ marginTop: '12px' }}>
             <span className="lbl" style={{ fontSize: '10px' }}>Orbit limits</span>
             <select
+              aria-label="Orbit limits"
               value={config.scene.limits || 'free'}
               style={{ fontSize: '10px' }}
               onChange={(e) =>
@@ -208,9 +240,10 @@ export const ViewInspector: React.FC<ViewInspectorProps> = ({
           <div className="row" style={{ marginTop: '12px' }}>
             <span className="lbl" style={{ fontSize: '10px' }}>Auto-rotate</span>
             <button
+              aria-label="Auto-rotate"
               className={`tg ${config.scene.autoRotate ? 'on' : ''}`}
               role="switch"
-              aria-checked={config.scene.autoRotate}
+              aria-checked={!!config.scene.autoRotate}
               onClick={() =>
                 onUpdateConfig((c) => ({
                   ...c,

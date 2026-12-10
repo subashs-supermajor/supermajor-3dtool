@@ -256,12 +256,14 @@ export const LoginPage: React.FC = () => {
       </div>
 
       {/* Footer Switch Prompt */}
-      <div className="auth-card-footer">
-        <span>Don't have an account?</span>
-        <Link to="/create-account" className="auth-coral-link">
-          Sign up
-        </Link>
-      </div>
+      {db.getSettings().security.allowRegistration && (
+        <div className="auth-card-footer">
+          <span>Don't have an account?</span>
+          <Link to="/create-account" className="auth-coral-link">
+            Sign up
+          </Link>
+        </div>
+      )}
     </AuthLayout>
   );
 };

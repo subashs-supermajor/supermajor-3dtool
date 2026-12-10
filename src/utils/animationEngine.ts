@@ -271,6 +271,33 @@ export function queueModelViewerRender(modelViewer: any) {
   } catch {}
 }
 
+let lastShadowBoundsUpdate = 0;
+
+/**
+ * Marks the contact shadow dirty so it follows position, rotation, and scale
+ * animations in real time while throttling expensive bounding-box traversals.
+ */
+export function refreshModelViewerShadow(modelViewer: any, forceBounds = false, skipBoundsUpdate = false) {
+  const ms = getModelScene(modelViewer);
+  if (!ms) return;
+  try {
+    if (!skipBoundsUpdate) {
+      const now = performance.now();
+      if (forceBounds || now - lastShadowBoundsUpdate > 150) {
+        lastShadowBoundsUpdate = now;
+        if (typeof ms.updateBoundingBox === 'function') ms.updateBoundingBox();
+        if (typeof ms.updateShadow === 'function') ms.updateShadow();
+      }
+    }
+    if (typeof ms.queueShadowRender === 'function') {
+      ms.queueShadowRender();
+    } else if (ms.shadow) {
+      ms.shadow.needsUpdate = true;
+    }
+  } catch {}
+  queueModelViewerRender(modelViewer);
+}
+
 /** Detects whether an object is model-viewer's shadow camera, shadow catcher, grid, or non-model utility node. */
 export function isShadowOrUtilityNode(obj: any): boolean {
   if (!obj) return true;
@@ -482,6 +509,9 @@ export function applyAnimationEvaluations(modelViewer: any, clip: CustomAnimatio
         if (child.material) {
           const mats = Array.isArray(child.material) ? child.material : [child.material];
           mats.forEach((m: any) => {
+            // The material's own look, put back by resetModelTransforms.
+            const ud = m.userData || (m.userData = {});
+            if (!ud.__smBeforeOpacityAnim) ud.__smBeforeOpacityAnim = { transparent: m.transparent, opacity: m.opacity };
             m.transparent = value < 1.0;
             m.opacity = Math.max(0, Math.min(1, value));
             m.needsUpdate = true;
@@ -492,8 +522,17 @@ export function applyAnimationEvaluations(modelViewer: any, clip: CustomAnimatio
   }
 
   // model-viewer renders on-demand — make sure the frame we just evaluated
-  // actually reaches the screen.
-  queueModelViewerRender(modelViewer);
+  // actually reaches the screen. Skip updateBoundingBox() during explode-only
+  // playback because ModelScene.updateBoundingBox() detaches/re-attaches the
+  // model and traverses all vertices on the CPU, causing visible flickering.
+  const hasPositionOrScaleTrack = clip.tracks.some(
+    (t) =>
+      t.property === 'position' ||
+      t.property.startsWith('position.') ||
+      t.property === 'scale' ||
+      t.property.startsWith('scale.')
+  );
+  refreshModelViewerShadow(modelViewer, false, !hasPositionOrScaleTrack);
 }
 
 /**
@@ -534,8 +573,12 @@ export function resetModelTransforms(modelViewer: any) {
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         mats.forEach((m: any) => {
-          m.transparent = false;
-          m.opacity = 1;
+          // Undo an opacity animation only; otherwise the material is as authored.
+          const before = m.userData?.__smBeforeOpacityAnim;
+          if (!before) return;
+          m.transparent = before.transparent;
+          m.opacity = before.opacity;
+          delete m.userData.__smBeforeOpacityAnim;
           m.needsUpdate = true;
         });
       }
@@ -543,7 +586,7 @@ export function resetModelTransforms(modelViewer: any) {
     }
   });
 
-  queueModelViewerRender(modelViewer);
+  refreshModelViewerShadow(modelViewer);
 }
 
 // ==========================================
@@ -746,33 +789,8 @@ export function createCustomBlankClip(name: string = 'Animation 1', duration: nu
 /**
  * Creates default Vectary animation clip with 0s - 4s Master Handlers
  */
-export function createDefaultVectaryClip(name: string = 'Animation 1', duration: number = 4): CustomAnimationClip {
-  return {
-    id: `anim_vec_${Date.now()}`,
-    name,
-    type: 'custom',
-    duration,
-    fps: 30,
-    loop: true,
-    speed: 1,
-    markIn: 0,
-    markOut: duration,
-    playbackType: 'single',
-    tracks: [
-      {
-        id: `trk_master_rot_${Date.now()}`,
-        targetType: 'model',
-        targetNodeId: 'root',
-        targetName: 'Entire Model',
-        property: 'rotation',
-        keyframes: [
-          { id: `kf_start_${Date.now()}`, time: 0, value: { x: 0, y: 0, z: 0 }, easing: 'easeAuto' },
-          { id: `kf_end_${Date.now() + 1}`, time: duration, value: { x: 0, y: 360, z: 0 }, easing: 'easeAuto' },
-        ],
-      },
-    ],
-  };
-}
+// Kept in its own module (no three.js) so the app's start-up code can use it.
+export { createDefaultVectaryClip } from './defaultAnimationClip';
 
 /**
  * Inverts an animation clip by reversing the time of all keyframes (Vectary feature)

@@ -1,50 +1,75 @@
-import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+﻿import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { useStore, ENVS, getDefaultSceneConfig, RECOMMENDED_SCENE_LOOK } from '../../state/store';
-import { isOldDefaultLook, STUDIO_BACKDROP } from '../../utils/sceneDefaults';
+import { isOldDefaultLook, STUDIO_BACKDROP, DEFAULT_EXPOSURE } from '../../utils/sceneDefaults';
 import {
-  fetchRemotePublishedProject, getOfflinePublishedProject, 
-  resolveLocalOrSeedPublishedProject, PublishedProject, PublishedModel,
+  fetchRemotePublishedProject, fetchRemotePublishedProjectDetailed, getOfflinePublishedProject,
+  resolveLocalOrSeedPublishedProject, PublishedProject, PublishedModel, getPublishedModelSlugs,
 } from '../../services/publishService';
 import { ModelItem, ProjectItem, SceneConfig, ReviewComment, } from '../../types';
 import {
-  BoxIcon,
-  CloseIcon,
-  CopyIcon,
-  MessageSquareIcon,
-  ChevronLeftIcon,
-  LockIcon,
+  BoxIcon, CloseIcon,CopyIcon,
+  MessageSquareIcon, ChevronLeftIcon, LockIcon,
 } from '../../components/icons';
 import { applyModelExplode } from '../../utils/explodeModel';
 import { getScopedHotspots, getHotspotRenderPosition, parseCoordString } from '../../utils/hotspotScope';
-import { getPublicProjectUrl } from '../../utils/slugify';
+import { getPublicProjectUrl, getPublicPath } from '../../utils/slugify';
 import { useAuth } from '../../context/AuthContext';
 import { publishedUrlVisitsApi } from '../../services/api/publishedUrlVisitsApi';
-import { applyPbrMaterialsToViewer, applyVariantColor, normalizeModelMaterials, resetModelMaterialsToInitial } from '../../utils/materialApply';
+import { applyPbrMaterialsToViewer, applyVariantColor, normalizeModelMaterials, resetModelMaterialsToInitial, initialMaterialKey } from '../../utils/materialApply';
 import { ensureVariantSettings, getEffectiveVariantSettings } from '../../utils/variantIsolation';
 import { applyPartVisibility, applyShadowColor } from '../../utils/sceneDisplay';
-import { SHARED_ORBIT_CONFIG, applySharedOrbitControls } from '../../constants/orbitConfig';
+import { applyCustomLightsToScene } from '../../utils/customLights';
+import { resolveAnimTargetObject } from '../../utils/animationEngine';
+import { SHARED_ORBIT_CONFIG, applySharedOrbitControls, beginSmoothGlide, shortestOrbit } from '../../constants/orbitConfig';
 import { ModelViewerLoader, ModelLoadingStage } from '../../components/common/ModelViewerLoader';
 import { FloatingVariantBar } from '../../components/common/FloatingVariantBar';
 import { getARCapability, getARCapabilitySync } from '../../services/ar/arCapability';
 import { getArBrowserHelp, getOpenInChromeUrl } from '../../services/ar/browserSupport';
-import { AR_SERVICES_STORE_URL, buildSceneViewerIntent, getArLiteUrl, openSceneViewer, SCENE_VIEWER_FALLBACK_HASH } from '../../services/ar/sceneViewer';
+import { getArLiteUrl, openSceneViewer } from '../../services/ar/sceneViewer';
 import { getDomainAuthorizationStatus, normalizeDomain } from '../../utils/domainSecurity';
 import { copyToClipboard } from '../../utils/clipboard';
-import { Armchair, ArrowLeft, X } from 'lucide-react';
+import { ArrowLeft, Box, X } from 'lucide-react';
 import { formatDimensions, metresToDimensions } from '../../services/ar/dimensions';
 import '../../styles/published-product.css';
 
+
+/** Virtual Try On UI is switched off while it is being built. */
+const SHOW_VIRTUAL_TRY_ON = false;
+
+/** The model a /{username}/{projectSlug}/{modelSlug} link names, if it is in this project. */
+const findModelBySlug = (data: PublishedProject | null, slug?: string): PublishedModel | null => {
+  if (!data || !slug) return null;
+  const slugs = getPublishedModelSlugs(data.models || []);
+  return (data.models || []).find((m) => slugs[m.id] === slug) || null;
+};
+
+/** The selector entry that shows a model: its active variant when it has several, else the model. */
+const entryForModel = (m: PublishedModel): string => {
+  const vs = m.cfg?.variants || [];
+  return vs.length > 1 ? m.cfg?.activeVariant || vs[0]?.id || m.id : m.id;
+};
+
 export const PublishedModelPage: React.FC = () => {
-  const { modelId, username, projectSlug } = useParams<{ modelId?: string; username?: string; projectSlug?: string }>();
+  const { modelId, username, projectSlug, modelSlug } = useParams<{
+    modelId?: string;
+    username?: string;
+    projectSlug?: string;
+    modelSlug?: string;
+  }>();
+  // Read at call time by data refreshes, so switching models later isn't undone.
+  const modelSlugRef = useRef(modelSlug);
+  modelSlugRef.current = modelSlug;
   // route param — may be a composite `${username}/${projectSlug}`, a projectId, or a legacy modelId
   const pubId = (username && projectSlug) ? `${username}/${projectSlug}` : (modelId || '');
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const routerLocation = useLocation();
   // Whether the visitor arrived requesting AR directly (e.g. scanned mobile QR code ?mode=ar)
-  const isArRequestedInitially = searchParams.get('mode') === 'ar';
+  // Old QR codes carry mode=ar; it is ignored so the visitor lands on the 3D viewer, with no popup.
+  const isArRequestedInitially = false;
   const isEmbedMode = searchParams.get('embed') === 'true';
   const isHideAr = searchParams.get('hideAr') === 'true' || searchParams.get('hidear') === 'true';
   const isHorizontalOnly = searchParams.get('horizontal') === 'true' || isHideAr || searchParams.get('mode') === '360';
@@ -139,6 +164,9 @@ export const PublishedModelPage: React.FC = () => {
   const [publishedProject, setPublishedProject] = useState<PublishedProject | null>(initialCached);
   const [resolveStatus, setResolveStatus] = useState<'loading' | 'ready' | 'error'>(initialCached ? 'ready' : 'loading');
   const [fetchErr, setFetchErr] = useState<{ code: string; message: string } | null>(null);
+  // The project hasn't arrived yet because the connection is slow or dropped
+  // (not because it doesn't exist): the loading screen says so and keeps waiting.
+  const [slowNetwork, setSlowNetwork] = useState(false);
   const [offlineProject, setOfflineProject] = useState<PublishedProject | null>(null);
   const [resolveAttempt, setResolveAttempt] = useState(0);
 
@@ -160,6 +188,8 @@ export const PublishedModelPage: React.FC = () => {
     const urlParams = new URLSearchParams(window.location.search);
     const urlVariant = urlParams.get('variant');
     if (urlVariant) return urlVariant;
+    const linked = findModelBySlug(initialCached, modelSlug);
+    if (linked) return entryForModel(linked);
     if (initialCached) {
       const def = initialCached.models?.find((m) => m.id === initialCached.defaultModelId) || initialCached.models?.[0];
       if (def) {
@@ -189,6 +219,14 @@ export const PublishedModelPage: React.FC = () => {
   const [replyText, setReplyText] = useState('');
 
   const pmvRef = useRef<any>(null);
+  // The ground oval under the model. It is drawn behind the 3D view and placed
+  // at the model's real floor point (found through an invisible hotspot at the
+  // bottom-centre of the model), so the model stands on it at every angle and
+  // zoom instead of floating above a fixed shape.
+  const groundRef = useRef<HTMLDivElement>(null);
+  const groundAnchorRef = useRef<HTMLDivElement>(null);
+  const groundFootprintRef = useRef<number>(0);
+  const [groundAnchorPos, setGroundAnchorPos] = useState<string | null>(null);
   const initialMaterialsRef = useRef<Map<string, any>>(new Map());
   const hasInitializedCameraRef = useRef<boolean>(false);
   const arAutoScaleRef = useRef<string>('1 1 1');
@@ -202,6 +240,61 @@ export const PublishedModelPage: React.FC = () => {
   const isModelLoaded = modelLoadingStage === 'ready';
   const isVariantLoading = isVariantSwitching && modelLoadingStage !== 'ready';
   const modelLoadError = modelLoadingStage === 'error';
+
+  // Keep the ground oval under the model's floor point: on load, on every
+  // camera move (drag, zoom, auto-rotate) and on window resize. Its width
+  // follows the model's footprint at the current zoom, and it flattens as the
+  // camera looks more from the side, like a real circle on the floor would.
+  useEffect(() => {
+    const pmv = pmvRef.current;
+    if (!pmv || !groundAnchorPos || !isModelLoaded) return;
+    let raf = 0;
+    // The marker is positioned by model-viewer a frame or more after it is
+    // added; until then keep retrying (about 3 s), since a still camera sends
+    // no further move events to try again on.
+    let retriesLeft = 180;
+    const retry = () => {
+      if (retriesLeft-- > 0 && !raf) raf = requestAnimationFrame(place);
+    };
+    const place = () => {
+      raf = 0;
+      const ring = groundRef.current;
+      const anchor = groundAnchorRef.current;
+      const parent = ring?.offsetParent as HTMLElement | null;
+      if (!ring || !anchor || !parent) return retry();
+      const a = anchor.getBoundingClientRect();
+      const p = parent.getBoundingClientRect();
+      const orbit = pmv.getCameraOrbit?.();
+      const fovDeg = pmv.getFieldOfView?.();
+      const viewH = pmv.clientHeight;
+      if (!orbit || !fovDeg || !viewH || !orbit.radius || (a.left === 0 && a.top === 0)) return retry();
+      const pxPerMetre = viewH / (2 * orbit.radius * Math.tan(((fovDeg * Math.PI) / 180) / 2));
+      const width = groundFootprintRef.current * 1.15 * pxPerMetre;
+      if (!Number.isFinite(width) || width <= 0) return retry();
+      const tilt = Math.max(Math.abs(Math.cos(orbit.phi)), 0.12);
+      const s = ring.style;
+      s.left = `${a.left + a.width / 2 - p.left}px`;
+      s.top = `${a.top + a.height / 2 - p.top}px`;
+      s.right = 'auto';
+      s.bottom = 'auto';
+      s.width = `${width}px`;
+      s.height = `${width * tilt}px`;
+      s.transform = 'translate(-50%, -50%)';
+      s.visibility = 'visible';
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(place);
+    };
+    schedule();
+    pmv.addEventListener('camera-change', schedule);
+    window.addEventListener('resize', schedule);
+    return () => {
+      retriesLeft = 0;
+      if (raf) cancelAnimationFrame(raf);
+      pmv.removeEventListener('camera-change', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [groundAnchorPos, isModelLoaded]);
 
   // Load comments scoped per model & variant
   useEffect(() => {
@@ -239,8 +332,13 @@ export const PublishedModelPage: React.FC = () => {
       saveToPublishedCache(data);
       const urlParams = new URLSearchParams(window.location.search);
       const urlVariant = urlParams.get('variant');
+      const linked = findModelBySlug(data, modelSlugRef.current);
       setActiveVariant((prev) => {
         if (urlVariant) return urlVariant;
+        if (linked) {
+          const prevInLinked = prev === linked.id || (linked.cfg?.variants || []).some((v) => v.id === prev);
+          return prevInLinked ? prev : entryForModel(linked);
+        }
         if (prev) return prev;
         const def = data.models.find((m) => m.id === data.defaultModelId) || data.models[0];
         if (!def) return '';
@@ -299,16 +397,41 @@ export const PublishedModelPage: React.FC = () => {
         setFetchErr(null);
       }
 
-      // Phase 2: Remote S3 & Workspace Fallback with robust retry polling
+      // Phase 2: Remote S3 & Workspace Fallback with robust retry polling.
+      // "Not published" is only shown once the server has clearly answered that
+      // the project isn't there, several times over at least 20 s (a project
+      // that was just published may take a moment to appear). While requests
+      // fail because of the connection (slow mobile data, offline, dropped),
+      // this keeps waiting and retrying for as long as it takes, and tries
+      // again the moment the device is back online.
       const startTime = Date.now();
-      const MAX_RESOLVE_TIME = 20_000; // Allow up to 20 seconds of continuous retries
-      const POLL_INTERVAL = 1500;
+      const MIN_WAIT_BEFORE_NOT_FOUND = 20_000;
+      const DEFINITE_MISSES_NEEDED = 3;
+      let definiteMisses = 0;
+      let gaveUpOnConnection = false;
+      let pollInterval = 1500;
+      let wakeUp: (() => void) | null = null;
+      const onOnline = () => wakeUp?.();
+      window.addEventListener('online', onOnline);
+      const finish = () => {
+        window.removeEventListener('online', onOnline);
+        console.groupEnd();
+      };
 
-      while (!cancelled && Date.now() - startTime < MAX_RESOLVE_TIME) {
+      while (!cancelled) {
         // 2a. Try Remote S3 fetch
         try {
-          const remote = await fetchRemotePublishedProject(pubId);
+          const { project: remote, networkTrouble } = await fetchRemotePublishedProjectDetailed(pubId);
+          if (!remote) {
+            if (networkTrouble) {
+              definiteMisses = 0;
+              if (!cancelled) setSlowNetwork(true);
+            } else {
+              definiteMisses += 1;
+            }
+          }
           if (remote && !cancelled) {
+            setSlowNetwork(false);
             const remoteRev = remote.revision ?? (parseInt(remote.version || '0', 10) || 0);
             const localRev = local ? (local.revision ?? (parseInt(local.version || '0', 10) || 0)) : -1;
 
@@ -319,7 +442,7 @@ export const PublishedModelPage: React.FC = () => {
               setFetchErr(null);
               initVariantForData(remote);
             }
-            console.groupEnd();
+            finish();
             return;
           }
         } catch (err) {
@@ -328,7 +451,7 @@ export const PublishedModelPage: React.FC = () => {
 
         // 2b. If local was already resolved and displayed, keep displaying local
         if (local) {
-          console.groupEnd();
+          finish();
           return;
         }
 
@@ -341,19 +464,43 @@ export const PublishedModelPage: React.FC = () => {
             setResolveStatus('ready');
             setFetchErr(null);
             initVariantForData(fallback);
-            console.groupEnd();
+            setSlowNetwork(false);
+            finish();
             return;
           }
         } catch {
           /* continue retry loop */
         }
 
-        // Wait before next retry poll
-        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL));
-      }
+        // The server has said "not there" enough times, for long enough: stop.
+        if (definiteMisses >= DEFINITE_MISSES_NEEDED && Date.now() - startTime >= MIN_WAIT_BEFORE_NOT_FOUND) break;
+        // The device says it is online but the server has been unreachable for
+        // 2 minutes: show a connection problem (with Retry), never "not published".
+        // While the device is offline it simply keeps waiting.
+        const deviceOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+        if (definiteMisses === 0 && deviceOnline && Date.now() - startTime >= 120_000) {
+          gaveUpOnConnection = true;
+          break;
+        }
 
-      // Phase 3: Only if ALL retries and attempts timed out after 20 seconds, and NO project is cached/displayed
+        // Wait before the next try. On a bad connection the wait grows (up to
+        // 6 s) so a weak signal isn't flooded with requests; coming back online
+        // retries straight away.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, pollInterval);
+          wakeUp = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        wakeUp = null;
+        pollInterval = definiteMisses > 0 ? 1500 : Math.min(pollInterval * 1.5, 6000);
+      }
+      window.removeEventListener('online', onOnline);
+
+      // Phase 3: the server clearly answered "not there" repeatedly, and no project is cached/displayed
       if (!cancelled) {
+        setSlowNetwork(false);
         setPublishedProject((curr) => {
           if (curr) {
             setResolveStatus('ready');
@@ -364,10 +511,17 @@ export const PublishedModelPage: React.FC = () => {
             setResolveStatus('ready');
             return cached;
           }
-          setFetchErr({
-            code: 'NOT_FOUND',
-            message: `No published project found for "${pubId}". Please verify the link or check if publishing has finished.`,
-          });
+          setFetchErr(
+            gaveUpOnConnection
+              ? {
+                  code: 'NETWORK',
+                  message: "We couldn't reach the server to load this 3D experience. Check your internet connection and tap Retry Loading.",
+                }
+              : {
+                  code: 'NOT_FOUND',
+                  message: `No published project found for "${pubId}". Please verify the link or check if publishing has finished.`,
+                }
+          );
           setResolveStatus('error');
           return null;
         });
@@ -404,8 +558,11 @@ export const PublishedModelPage: React.FC = () => {
     if (resolveStatus !== 'ready' || !publishedProject) return;
     if (hasRedirectedToCanonicalRef.current) return;
 
+    // /{username}/{projectSlug} and /{username}/{projectSlug}/{modelSlug} are both
+    // canonical; legacy paths and unknown model names go to the project link.
+    const linkedModelSlug = findModelBySlug(publishedProject, modelSlugRef.current) ? modelSlugRef.current : undefined;
     const canonicalPath = publishedProject.ownerUsername && publishedProject.projectSlug
-      ? `/${publishedProject.ownerUsername}/${publishedProject.projectSlug}`
+      ? getPublicPath(publishedProject.ownerUsername, publishedProject.projectSlug, linkedModelSlug)
       : window.location.pathname;
 
     const currentParams = new URLSearchParams(window.location.search);
@@ -772,12 +929,24 @@ export const PublishedModelPage: React.FC = () => {
   const targetProjectId = publishedProject?.projectId || pubId || 'p1';
   const targetProjectName = publishedProject?.name || 'Project Experience';
   const publicUrl = publishedProject?.ownerUsername && publishedProject?.projectSlug
-    ? `${window.location.origin}/${publishedProject.ownerUsername}/${publishedProject.projectSlug}`
+    ? `${window.location.origin}${getPublicPath(
+        publishedProject.ownerUsername,
+        publishedProject.projectSlug,
+        activePubModel ? getPublishedModelSlugs(pubModels)[activePubModel.id] : undefined
+      )}`
     : `${window.location.origin}/e/${targetProjectId}`;
   const embedCode = `<iframe src="${publicUrl}" width="100%" height="600" frameborder="0" allow="camera; gyroscope; accelerometer; xr-spatial-tracking; fullscreen" allowfullscreen style="border: none; border-radius: 8px;"></iframe>`;
   // The QR / share link includes mode=ar so mobile devices know to launch AR directly
   const arParam = activeVariant ? `?variant=${encodeURIComponent(activeVariant)}&mode=ar` : '?mode=ar';
-  const projectArUrl = `${publicUrl}${arParam}`;
+  // The AR page (public/ar.html) shows the name, size and starting view as this page does.
+  const arPageTitle = (publishedProject?.name || activePubModel?.name || '').slice(0, 40);
+  const arPageSize = (() => {
+    const d = activeConfig.ar?.dims;
+    return d && d.x > 0 && d.y > 0 && d.z > 0 ? formatDimensions(metresToDimensions(d)) : '';
+  })();
+  const arPageOrbit = (effectiveSettings.camera?.orbit || '28deg 74deg auto').trim().slice(0, 40);
+  // The QR opens only the product's 3D viewer; AR starts from "View in your room".
+  const projectArUrl = activeVariant ? `${publicUrl}?variant=${encodeURIComponent(activeVariant)}` : publicUrl;
 
   const getMinOrbit = (limits?: string) => {
     if (isHorizontalOnly) {
@@ -810,10 +979,9 @@ export const PublishedModelPage: React.FC = () => {
   };
 
   // Native AR apps (Scene Viewer, Quick Look) open over the browser, which hides
-  // this page. Android reports a missing AR app by coming back to this page with
-  // SCENE_VIEWER_FALLBACK_HASH; if neither that nor the app happens within a
-  // generous wait (the Google app can take a while to start), say so instead of
-  // leaving the visitor waiting. Should the app open after all, the notice goes.
+  // this page. If the app doesn't open within a generous wait (the Google app
+  // can take a while to start), say so instead of leaving the visitor waiting.
+  // Should the app open after all, the notice goes.
   const arLeftPageRef = useRef(false);
   const arLaunchTimerRef = useRef<number | null>(null);
   const [arLaunchFailed, setArLaunchFailed] = useState(false);
@@ -857,18 +1025,11 @@ export const PublishedModelPage: React.FC = () => {
         setShowArModal(false);
       }
     };
-    const onHash = () => {
-      if (window.location.hash !== SCENE_VIEWER_FALLBACK_HASH) return;
-      window.history.replaceState(window.history.state, '', window.location.href.split('#')[0]);
-      failNativeArLaunch();
-    };
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('pagehide', onHide);
-    window.addEventListener('hashchange', onHash);
     return () => {
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('pagehide', onHide);
-      window.removeEventListener('hashchange', onHash);
       if (arLaunchTimerRef.current) window.clearTimeout(arLaunchTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -886,59 +1047,12 @@ export const PublishedModelPage: React.FC = () => {
 
   // The file Google Scene Viewer should open, when this is an Android phone
   // without in-page AR (always the case on an http:// address); otherwise null.
-  const sceneViewerOpts = {
-    title: activePubModel?.name,
-    wall: activeConfig.ar?.placement?.toLowerCase() === 'wall',
-  };
   const getSceneViewerFile = (): string | null => {
     if (arCap.platform !== 'android' || arCap.webxrArSupported === true || browserHelp.needsDifferentBrowser) return null;
     const fileUrl = getArLiteUrl(activePubModel, activeVariantId) || resolvedSrc;
     return /^https:\/\//i.test(fileUrl) ? fileUrl : null;
   };
   const sceneViewerFile = getSceneViewerFile();
-  // On those phones the AR buttons are plain links to Scene Viewer, so the tap
-  // itself is the navigation Chrome hands to the Google app. The address is
-  // rebuilt on tap so Android's "app missing" return address is the current page.
-  const sceneViewerLinkProps = sceneViewerFile
-    ? {
-        href: buildSceneViewerIntent(sceneViewerFile, sceneViewerOpts),
-        onClick: (e: React.MouseEvent<HTMLAnchorElement>) => {
-          e.stopPropagation();
-          e.currentTarget.href = buildSceneViewerIntent(sceneViewerFile, sceneViewerOpts);
-          watchNativeArLaunch();
-          // State changes wait until Chrome has followed the link: re-rendering now
-          // could remove the tapped link from the page before it is followed.
-          window.setTimeout(() => {
-            setArAutoLaunchPending(false);
-            setArLaunchFailed(false);
-            setArQuickClosed(false);
-            setShowArModal(false);
-          }, 0);
-        },
-      }
-    : null;
-
-  // Arriving from the AR QR code on an Android phone: open Google's AR viewer
-  // straight away, as soon as the model file's address is known, without asking.
-  // Chrome may refuse to open an app without a tap; only then (the page is still
-  // showing a moment later) is the "Tap to Launch AR" screen shown.
-  const autoArTriedRef = useRef(false);
-  const autoArTimerRef = useRef<number | null>(null);
-  const [autoArBlocked, setAutoArBlocked] = useState(false);
-  useEffect(() => {
-    if (!isArRequestedInitially || !arAutoLaunchPending || !sceneViewerFile || autoArTriedRef.current) return;
-    autoArTriedRef.current = true;
-    arLeftPageRef.current = false;
-    openSceneViewer(sceneViewerFile, sceneViewerOpts);
-    autoArTimerRef.current = window.setTimeout(() => {
-      if (!arLeftPageRef.current && document.visibilityState === 'visible') setAutoArBlocked(true);
-    }, 2500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sceneViewerFile, arAutoLaunchPending]);
-  useEffect(() => () => {
-    if (autoArTimerRef.current) window.clearTimeout(autoArTimerRef.current);
-  }, []);
-
   const handleLaunchAR = () => {
     const pmv = pmvRef.current;
     setArLaunchFailed(false);
@@ -963,10 +1077,12 @@ export const PublishedModelPage: React.FC = () => {
     // full file can crash the Google app: "Google keeps stopping") and the page
     // stays as it is underneath.
     const usesInPageAr = arCap.webxrArSupported === true;
-    const sceneViewerFile = getSceneViewerFile();
     if (sceneViewerFile) {
+      // Straight into AR from this tap; Back from AR returns to this 3D viewer.
+      setArAutoLaunchPending(false);
+      setShowArModal(false);
       watchNativeArLaunch();
-      openSceneViewer(sceneViewerFile, sceneViewerOpts);
+      openSceneViewer(sceneViewerFile);
       return;
     }
 
@@ -1237,13 +1353,44 @@ export const PublishedModelPage: React.FC = () => {
       setActiveVariant(variantId);
     }
 
-    // Update URL query param smoothly without full page reload
+    // Update URL query param smoothly without full page reload. Moving to another
+    // model also moves the link to /{username}/{projectSlug}/{modelSlug}.
     const newParams = new URLSearchParams(window.location.search);
     newParams.set('variant', variantId);
-    navigate({ search: `?${newParams.toString()}` }, { replace: true });
+    const targetModel = pubModels.find(
+      (m) => m.id === variantId || (m.cfg.variants || []).some((v) => v.id === variantId)
+    );
+    const projectBase =
+      publishedProject?.ownerUsername && publishedProject?.projectSlug
+        ? getPublicPath(publishedProject.ownerUsername, publishedProject.projectSlug)
+        : null;
+    if (targetModel && projectBase && activePubModel && targetModel.id !== activePubModel.id && window.location.pathname.startsWith(projectBase)) {
+      const targetSlug = getPublishedModelSlugs(pubModels)[targetModel.id];
+      navigate({ pathname: `${projectBase}/${targetSlug}`, search: `?${newParams.toString()}` }, { replace: true });
+    } else {
+      navigate({ search: `?${newParams.toString()}` }, { replace: true });
+    }
   };
 
+  // A model download that fails on a weak connection is retried by itself
+  // (growing waits, and straight away when the device comes back online)
+  // before any error is shown; the counter resets on a good load or a new file.
+  const MODEL_AUTO_RETRIES = 6;
+  const modelRetryCountRef = useRef(0);
+  const modelRetryTimerRef = useRef<number | null>(null);
+  const [modelRetryNote, setModelRetryNote] = useState<string | null>(null);
+  useEffect(() => {
+    modelRetryCountRef.current = 0;
+    setModelRetryNote(null);
+    return () => {
+      if (modelRetryTimerRef.current) window.clearTimeout(modelRetryTimerRef.current);
+      modelRetryTimerRef.current = null;
+    };
+  }, [resolvedSrc]);
+
   const handleRetryModelLoad = () => {
+    if (modelRetryTimerRef.current) window.clearTimeout(modelRetryTimerRef.current);
+    modelRetryTimerRef.current = null;
     setModelErrorMessage(null);
     setModelLoadingStage('loading_model');
     setDownloadProgress(0);
@@ -1289,13 +1436,13 @@ export const PublishedModelPage: React.FC = () => {
       pmv.model.materials.forEach((mat: any, idx: number) => {
         if (!mat || mat.isLoaded === false) return;
         try {
-          const name = mat.name || `Material_${idx + 1}`;
+          // Keyed by position: several materials in one file can share a name.
           if (mat.pbrMetallicRoughness) {
-            initialMaterialsRef.current.set(name, {
+            initialMaterialsRef.current.set(initialMaterialKey(idx), {
               baseColorFactor: mat.pbrMetallicRoughness.baseColorFactor ? [...mat.pbrMetallicRoughness.baseColorFactor] : null,
               metallicFactor: mat.pbrMetallicRoughness.metallicFactor ?? 0,
               roughnessFactor: mat.pbrMetallicRoughness.roughnessFactor ?? 0.5,
-              alphaMode: mat.alphaMode || 'OPAQUE',
+              alphaMode: mat.getAlphaMode?.() || mat.alphaMode || 'OPAQUE',
               texture: mat.pbrMetallicRoughness.baseColorTexture?.texture || null,
             });
           }
@@ -1417,6 +1564,17 @@ export const PublishedModelPage: React.FC = () => {
       modelPivotRef.current = { x: pX, y: pY, z: pZ };
       hasLoadedPivotRef.current = true;
 
+      // Floor point of this model: bottom-centre of its bounding box.
+      try {
+        const dims = pmv.getDimensions?.();
+        if (c && dims && Number.isFinite(c.y) && dims.y > 0) {
+          groundFootprintRef.current = Math.max(dims.x || 0, dims.z || 0);
+          setGroundAnchorPos(`${c.x}m ${c.y - dims.y / 2}m ${c.z}m`);
+        }
+      } catch {
+        /* the oval keeps its default place */
+      }
+
       const targetStr =
         c && Number.isFinite(c.x)
           ? `${c.x}m ${c.y}m ${c.z}m`
@@ -1446,14 +1604,23 @@ export const PublishedModelPage: React.FC = () => {
         }
       }
 
-      // Double requestAnimationFrame ensures WebGL render tick has completed before revealing model
+      modelRetryCountRef.current = 0;
+      setModelRetryNote(null);
+      // Double requestAnimationFrame ensures WebGL render tick has completed before revealing model.
+      // On the first load the bar is left at 100% for a moment so it visibly
+      // finishes before the model appears (variant switches reveal at once).
+      const firstReveal = !isVariantSwitching;
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          if (loadRequestIdRef.current === thisReqId) {
-            setModelLoadingStage('ready');
-            setIsVariantSwitching(false);
-            setModelErrorMessage(null);
-          }
+          const reveal = () => {
+            if (loadRequestIdRef.current === thisReqId) {
+              setModelLoadingStage('ready');
+              setIsVariantSwitching(false);
+              setModelErrorMessage(null);
+            }
+          };
+          if (firstReveal) window.setTimeout(reveal, 350);
+          else reveal();
         });
       });
     };
@@ -1472,6 +1639,33 @@ export const PublishedModelPage: React.FC = () => {
         'color: #f59e0b;',
         e
       );
+      // Usually a dropped or very slow connection: keep the loading screen and
+      // try again, rather than showing an error straight away.
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (offline || modelRetryCountRef.current < MODEL_AUTO_RETRIES) {
+        if (!offline) modelRetryCountRef.current += 1;
+        setModelLoadingStage('loading_model');
+        setModelErrorMessage(null);
+        setModelRetryNote(
+          offline
+            ? 'Waiting for your internet connection…'
+            : 'Slow connection — still downloading the 3D model…'
+        );
+        if (modelRetryTimerRef.current) window.clearTimeout(modelRetryTimerRef.current);
+        const retryNow = () => {
+          window.removeEventListener('online', retryNow);
+          if (modelRetryTimerRef.current) window.clearTimeout(modelRetryTimerRef.current);
+          modelRetryTimerRef.current = null;
+          handleRetryModelLoad();
+        };
+        window.addEventListener('online', retryNow, { once: true });
+        if (!offline) {
+          const wait = Math.min(1500 * 2 ** (modelRetryCountRef.current - 1), 12000);
+          modelRetryTimerRef.current = window.setTimeout(retryNow, wait);
+        }
+        return;
+      }
+      setModelRetryNote(null);
       setModelLoadingStage('error');
       setModelErrorMessage('Unable to load this 3D model variant. Please check your network connection or try reloading.');
       setIsVariantSwitching(false);
@@ -1572,6 +1766,12 @@ export const PublishedModelPage: React.FC = () => {
       if (!targetHotspot || !targetHotspot.position) return;
 
       focusedHotspotIdRef.current = activeHotspotId;
+      beginSmoothGlide(pmv);
+      if (targetHotspot.cameraOrbit) {
+        pmv.cameraTarget = targetHotspot.cameraTarget || getPivotTargetStr();
+        pmv.cameraOrbit = shortestOrbit(pmv, targetHotspot.cameraOrbit);
+        return;
+      }
       // Keep the pivot on the model centre so selecting a hotspot only rotates
       // the model to bring that hotspot into view.
       pmv.cameraTarget = getPivotTargetStr();
@@ -1584,18 +1784,19 @@ export const PublishedModelPage: React.FC = () => {
       const dz = hasNormal ? nz : hz;
 
       if (dx === 0 && dy === 0 && dz === 0) {
-        pmv.cameraOrbit = '28deg 74deg 115%';
+        pmv.cameraOrbit = shortestOrbit(pmv, '28deg 74deg 115%');
       } else {
         const theta = Math.atan2(dx, dz) * (180 / Math.PI);
         const horiz = Math.hypot(dx, dz) || 1e-6;
         let phi = 90 - Math.atan2(dy, horiz) * (180 / Math.PI);
         phi = Math.min(Math.max(phi, 15), 90);
-        pmv.cameraOrbit = `${theta.toFixed(1)}deg ${phi.toFixed(1)}deg 115%`;
+        pmv.cameraOrbit = shortestOrbit(pmv, `${theta.toFixed(1)}deg ${phi.toFixed(1)}deg 115%`);
       }
     } else if (focusedHotspotIdRef.current) {
       focusedHotspotIdRef.current = null;
+      beginSmoothGlide(pmv);
       pmv.cameraTarget = getPivotTargetStr();
-      pmv.cameraOrbit = effectiveSettings.camera?.orbit || '28deg 74deg auto';
+      pmv.cameraOrbit = shortestOrbit(pmv, effectiveSettings.camera?.orbit || '28deg 74deg auto');
     }
   }, [activeHotspotId, resolvedSrc]);
 
@@ -1629,6 +1830,33 @@ export const PublishedModelPage: React.FC = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hiddenPartsKey, effectiveSettings.scene.visible, shadowColorHex, resolvedSrc, modelLoadingStage]);
+
+  // Extra lights (point, spot, directional, rectangle) and the model position, as set in the editor.
+  const lightsKey = JSON.stringify(effectiveSettings.lights || []);
+  const modelPos = effectiveSettings.scene.modelPosition;
+  const modelPosKey = modelPos ? `${modelPos.x},${modelPos.y},${modelPos.z}` : '';
+  useEffect(() => {
+    const pmv = pmvRef.current as any;
+    if (!pmv) return;
+    const apply = () => {
+      try {
+        applyCustomLightsToScene(pmv, effectiveSettings.lights || []);
+        if (modelPos) {
+          const root = resolveAnimTargetObject(pmv, 'root');
+          if (root) {
+            root.position.set(modelPos.x || 0, modelPos.y || 0, modelPos.z || 0);
+            root.updateMatrixWorld?.(true);
+          }
+        }
+      } catch (err) {
+        console.warn('[PublishedModelPage] Could not apply lights / model position:', err);
+      }
+    };
+    if (pmv.loaded || pmv.modelIsVisible) apply();
+    pmv.addEventListener('load', apply);
+    return () => pmv.removeEventListener('load', apply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lightsKey, modelPosKey, resolvedSrc, modelLoadingStage]);
 
   // The model's own (imported) animation, playing if it was left playing in the editor.
   useEffect(() => {
@@ -1747,7 +1975,11 @@ export const PublishedModelPage: React.FC = () => {
             : 'Loading 3D Experience'}
         </p>
         <p className="pubp-loading__text">
-          {isArViewMode
+          {slowNetwork
+            ? typeof navigator !== 'undefined' && navigator.onLine === false
+              ? 'Waiting for your internet connection… It will load as soon as you are back online.'
+              : 'Slow connection — still loading. Please keep this page open.'
+            : isArViewMode
             ? 'Preparing high-resolution 3D asset for augmented reality…'
             : isPublishingHandoff
             ? 'Synchronizing published assets. This can take a moment.'
@@ -1804,6 +2036,8 @@ export const PublishedModelPage: React.FC = () => {
               ? 'Still publishing…'
               : notFound
               ? 'Not published yet'
+              : fetchErr?.code === 'NETWORK'
+              ? 'Connection problem'
               : 'Published experience unavailable'}
           </h2>
           <p
@@ -2053,12 +2287,6 @@ export const PublishedModelPage: React.FC = () => {
     productDims && productDims.x > 0 && productDims.y > 0 && productDims.z > 0
       ? formatDimensions(metresToDimensions(productDims))
       : null;
-  const productCategory = (publishedProject?.cat || '').trim();
-  const productEyebrow = isHideAr
-    ? productCategory || null
-    : productCategory
-      ? `${productCategory.charAt(0).toUpperCase()}${productCategory.slice(1)}: place in your room`
-      : 'Place in your room';
   // Only offer "close" when there is somewhere in this app to return to (or a host
   // page to tell). Someone who opened the link from a QR code, chat or another
   // site has nothing here to go back to.
@@ -2072,10 +2300,12 @@ export const PublishedModelPage: React.FC = () => {
   // routerLocation.key is 'default' only on the first page of this tab's in-app history.
   const canGoBack = typeof window !== 'undefined' && (routerLocation.key !== 'default' || cameFromThisApp || window.parent !== window);
   const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
-  // (#f4f3ef / #EDEDED is the untouched default, so the page keeps its own paper colour).
+  // (#f4f3ef / #EDEDED is the untouched default, so the page keeps its own paper colour;
+  // a colour picked in the editor's Background panel has bgType 'solid' and is always used).
   const productBg = (() => {
-    const { bg, mode } = effectiveSettings.scene;
+    const { bg, mode, bgType } = effectiveSettings.scene;
     if (bg === 'environment') return envPreset.b || null;
+    if (bg && bgType === 'solid' && bg.startsWith('#')) return bg;
     if (bg && bg !== 'transparent' && bg !== '#EDEDED' && bg !== '#f4f3ef' && bg !== '#f0ede6' && bg !== '#FFFFFF') return bg;
     // Untouched default: the editor's white studio backdrop.
     return mode === 'dark' ? '#1A1A1A' : STUDIO_BACKDROP;
@@ -2091,7 +2321,7 @@ export const PublishedModelPage: React.FC = () => {
     ? ({
         background: productBg,
         ...(productBgDark
-          ? { '--pubp-ink': '#f5f3ee', '--pubp-ink-2': 'rgba(245, 243, 238, 0.72)', '--pubp-line': 'rgba(255, 255, 255, 0.18)', '--pubp-surface': 'rgba(255, 255, 255, 0.12)', '--pubp-on-ink': '#16150f' }
+          ? { '--pubp-ink': '#f5f3ee', '--pubp-ink-2': 'rgba(245, 243, 238, 0.72)', '--pubp-line': 'rgba(255, 255, 255, 0.18)', '--pubp-surface': 'rgba(255, 255, 255, 0.12)', '--pubp-on-ink': '#16150f', '--pubp-ground-ring': 'rgba(255, 255, 255, 0.85)' }
           : {}),
       } as React.CSSProperties)
     : undefined;
@@ -2103,6 +2333,21 @@ export const PublishedModelPage: React.FC = () => {
     navigate(-1);
   };
 
+  // Which entries the creator left switched on for this page (Share panel →
+  // "What visitors can use"). Anything never set there counts as on, so a
+  // project published before this existed looks exactly as it always has.
+  const viewerModes = {
+    viewer3d: publishedProject?.viewerModes?.viewer3d !== false,
+    arView: publishedProject?.viewerModes?.arView !== false,
+    // Virtual Try On is hidden for now (another developer is working on it).
+    // Set SHOW_VIRTUAL_TRY_ON to true to bring the button back.
+    virtualTryOn: SHOW_VIRTUAL_TRY_ON && publishedProject?.viewerModes?.virtualTryOn !== false,
+  };
+  // Each switch has its own button: "View in your room" shows only when AR View
+  // is on, "Try it on" only when Virtual Try On is on. Both open camera AR.
+  const showArEntry = !isHideAr && (viewerModes.arView || viewerModes.virtualTryOn);
+  const arEntryLabel = viewerModes.arView ? 'View in your room' : 'Try it on';
+
   return (
     <div
       id="published-stage"
@@ -2112,7 +2357,7 @@ export const PublishedModelPage: React.FC = () => {
         height: '100vh',
         width: '100vw',
         position: 'relative',
-        background: (effectiveSettings.scene.bg && !['#FFFFFF', '#EDEDED', '#F4F3EF', '#F0EDE6'].includes(effectiveSettings.scene.bg.toUpperCase()))
+        background: (effectiveSettings.scene.bg && (effectiveSettings.scene.bgType === 'solid' || !['#FFFFFF', '#EDEDED', '#F4F3EF', '#F0EDE6'].includes(effectiveSettings.scene.bg.toUpperCase())))
           ? effectiveSettings.scene.bg
           : (effectiveSettings.scene.mode === 'dark' ? '#1A1A1A' : STUDIO_BACKDROP),
         color: effectiveSettings.scene.mode === 'dark' ? '#FFFFFF' : 'var(--ink, #1c1b18)',
@@ -2172,14 +2417,8 @@ export const PublishedModelPage: React.FC = () => {
           <ArrowLeft size={20} strokeWidth={1.75} aria-hidden="true" />
         </button>
       )}
-      {productLayout && canGoBack && (
-        <button type="button" className="pubp-close" onClick={handleProductClose} aria-label="Close" title="Close">
-          <X size={20} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      )}
       {productLayout && (
         <header className="pubp-head">
-          {productEyebrow && <p className="pubp-eyebrow">{productEyebrow}</p>}
           <h1 className="pubp-title">{publishedProject?.name || activeModel.name}</h1>
           {productMeta && <p className="pubp-meta">{productMeta}</p>}
         </header>
@@ -2202,19 +2441,29 @@ export const PublishedModelPage: React.FC = () => {
         }}
         onClick={handleModelViewerClick}
       >
-        {!isVariantSwitching && (
-          <ModelViewerLoader
-            loadingStage={modelLoadingStage}
-            progress={downloadProgress}
-            modelName={activeVariantObj?.label || activeModel.name}
-            isVariant={false}
-            isArMode={isArViewMode}
-            error={modelErrorMessage}
-            onRetry={handleRetryModelLoad}
-            onBackTo3D={handleBackTo3DViewer}
-            appearance="product"
-          />
-        )}
+        {!isVariantSwitching && (() => {
+          const loader = (
+            <ModelViewerLoader
+              loadingStage={modelLoadingStage}
+              progress={downloadProgress}
+              modelName={activeVariantObj?.label || activeModel.name}
+              isVariant={false}
+              isArMode={isArViewMode}
+              error={modelErrorMessage}
+              onRetry={() => {
+                modelRetryCountRef.current = 0;
+                handleRetryModelLoad();
+              }}
+              onBackTo3D={handleBackTo3DViewer}
+              appearance="product"
+              note={modelRetryNote}
+            />
+          );
+          // On phones the whole page stays blurred behind it until the model is shown.
+          return browserHelp.isMobile && modelLoadingStage !== 'ready'
+            ? createPortal(<div className="pubp-loading-cover">{loader}</div>, document.body)
+            : loader;
+        })()}
 
         {/* Floating subtle badge during variant transitions so the canvas never turns white */}
         {/* {isVariantSwitching && (
@@ -2269,13 +2518,17 @@ export const PublishedModelPage: React.FC = () => {
             The custom overlay toggle only applies to the webxr path — Scene Viewer
             and Quick Look are separate OS surfaces where the landing-screen toggle
             covers before/after. */}
-        {productLayout && effectiveSettings.scene.ground !== false && <div className="pubp-ground" aria-hidden="true" />}
+        {productLayout && effectiveSettings.scene.ground !== false && (
+          // Hidden until placed under the model (see the ground effect above).
+          <div ref={groundRef} className="pubp-ground" aria-hidden="true" style={{ visibility: 'hidden' }} />
+        )}
         <model-viewer
           ref={pmvRef}
           src={resolvedSrc || undefined}
+          variant-name={(activeConfig.variants || []).find((v) => v.id === activeVariantId)?.fileVariant || undefined}
           loading="eager"
           reveal="auto"
-          camera-controls
+          {...(viewerModes.viewer3d ? { 'camera-controls': true } : {})}
           touch-action={isHorizontalOnly ? 'pan-y' : SHARED_ORBIT_CONFIG.touchAction}
           orbit-sensitivity={SHARED_ORBIT_CONFIG.orbitSensitivity.toString()}
           interpolation-decay={SHARED_ORBIT_CONFIG.interpolationDecay.toString()}
@@ -2283,7 +2536,7 @@ export const PublishedModelPage: React.FC = () => {
           pan-sensitivity={isHorizontalOnly ? '0' : SHARED_ORBIT_CONFIG.panSensitivity.toString()}
           interaction-prompt="none"
           power-preference="high-performance"
-          {...(!isHideAr ? { ar: true } : {})}
+          {...(showArEntry ? { ar: true } : {})}
           ar-modes="webxr scene-viewer quick-look"
           ar-scale="auto"
           bounds="tight"
@@ -2297,7 +2550,7 @@ export const PublishedModelPage: React.FC = () => {
               : '0'
           }
           shadow-softness={effectiveSettings.scene.softness ?? 0.9}
-          exposure={ibl?.on === false ? 0.04 : (effectiveSettings.scene.exposure || 1) * (envPreset.ev || 1)}
+          exposure={ibl?.on === false ? 0.04 : (effectiveSettings.scene.exposure || DEFAULT_EXPOSURE) * (envPreset.ev || 1)}
           auto-rotate={effectiveSettings.scene.autoRotate ? '' : undefined}
           auto-rotate-delay="3000"
           rotation-per-second="24deg"
@@ -2330,6 +2583,17 @@ export const PublishedModelPage: React.FC = () => {
         >
           {/* Hidden custom AR slot to suppress default AR icon button */}
           <button slot="ar-button" style={{ display: 'none !important', opacity: 0, pointerEvents: 'none' }} aria-hidden="true" tabIndex={-1} />
+          {/* Invisible marker at the model's floor point; the ground oval follows it. */}
+          {productLayout && effectiveSettings.scene.ground !== false && groundAnchorPos && (
+            <div
+              ref={groundAnchorRef}
+              slot="hotspot-pubp-ground-anchor"
+              data-position={groundAnchorPos}
+              data-normal="0m 1m 0m"
+              aria-hidden="true"
+              style={{ width: '2px', height: '2px', opacity: 0, pointerEvents: 'none', border: 0, padding: 0, margin: 0 }}
+            />
+          )}
           {/* The page has its own loader; hide model-viewer's grey progress bar
               (shown while the environment lighting downloads). */}
           <div slot="progress-bar" aria-hidden="true" />
@@ -2370,7 +2634,7 @@ export const PublishedModelPage: React.FC = () => {
                     className="hs-card"
                     style={{
                       width: h.cardWidth ? `${h.cardWidth}px` : '230px',
-                      fontFamily: h.fontFamily || "'Inter', sans-serif",
+                      fontFamily: "'Inter', sans-serif",
                     }}
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -2395,12 +2659,11 @@ export const PublishedModelPage: React.FC = () => {
                     )}
 
                     <div className="hs-card-head">
-                      <span className="hs-badge">#{i + 1}</span>
                       <span
                         className="hs-card-title"
                         style={{
                           fontSize: h.titleFontSize ? `${h.titleFontSize}px` : '12px',
-                          fontFamily: h.fontFamily || 'inherit',
+                          fontFamily: "'Inter', sans-serif",
                         }}
                       >
                         {h.label || `Feature #${i + 1}`}
@@ -2412,18 +2675,14 @@ export const PublishedModelPage: React.FC = () => {
                         className="hs-card-desc"
                         style={{
                           fontSize: h.fontSize ? `${h.fontSize}px` : '11px',
-                          fontFamily: h.fontFamily || 'inherit',
+                          fontFamily: "'Inter', sans-serif",
                           whiteSpace: 'pre-wrap',
                           wordBreak: 'break-word',
                         }}
                       >
                         {h.description}
                       </div>
-                    ) : (
-                      <div className="hs-card-empty">
-                        Interactive 3D feature annotation.
-                      </div>
-                    )}
+                    ) : null}
 
                     {/* Optional Interactive CTA Button */}
                     {h.buttonText && (
@@ -2537,7 +2796,7 @@ export const PublishedModelPage: React.FC = () => {
           {/* Floating Variant Swatches & View in AR Bar (Image 2):
               Shown in 3D viewer whenever AR is not presenting.
               Renders variant swatches on left, divider, and 'View in AR' action button on right. */}
-          {!productLayout && !isArActive && !isArViewMode && (!isHideAr || availableOptions.length > 1) && (
+          {!productLayout && !isArActive && !isArViewMode && (showArEntry || availableOptions.length > 1) && (
             <FloatingVariantBar
               id="published-variant-bar"
               className="floating-variant-bar"
@@ -2548,11 +2807,11 @@ export const PublishedModelPage: React.FC = () => {
                 if (pmvRef.current) applyVariantColor(pmvRef.current, v.hex || '');
               }}
               minVariantsToShowSwatches={availableOptions.length > 1 ? 1 : 2}
-              action={isHideAr ? undefined : {
-                label: 'View in AR',
+              action={!showArEntry ? undefined : {
+                label: arEntryLabel === 'Try it on' ? 'Try it on' : 'View in AR',
                 icon: <BoxIcon size={14} />,
                 onClick: handleLaunchAR,
-                ariaLabel: 'View model in Augmented Reality',
+                ariaLabel: arEntryLabel === 'Try it on' ? 'Try this model on' : 'View model in Augmented Reality',
                 background: 'var(--orange, #e55b2a)',
                 boxShadow: '0 4px 14px rgba(229, 91, 42, 0.35)',
               }}
@@ -2565,9 +2824,11 @@ export const PublishedModelPage: React.FC = () => {
 
       {productLayout && (
         <>
-          <p className="pubp-hint">
-            {isHorizontalOnly ? 'Drag to turn.' : coarsePointer ? 'Drag to turn. Pinch to zoom.' : 'Drag to turn. Scroll to zoom.'}
-          </p>
+          {/* {viewerModes.viewer3d && (
+            <p className="pubp-hint">
+              {isHorizontalOnly ? 'Drag to turn.' : coarsePointer ? 'Drag to turn. Pinch to zoom.' : '. Scroll to zoom.'}
+            </p>
+          )} */}
           {availableOptions.length > 1 && (
             <div className="pubp-variants">
               <span className="pubp-variants__label" id="pubp-variant-label">
@@ -2600,61 +2861,29 @@ export const PublishedModelPage: React.FC = () => {
               </div>
             </div>
           )}
-          {!isHideAr && (sceneViewerLinkProps && modelLoadingStage === 'ready' ? (
-            <a className="pubp-cta" {...sceneViewerLinkProps}>
-              <Armchair size={22} strokeWidth={1.75} aria-hidden="true" />
-              View in your room
-            </a>
-          ) : (
-            <button type="button" className="pubp-cta" onClick={handleLaunchAR} disabled={modelLoadingStage !== 'ready'}>
-              <Armchair size={22} strokeWidth={1.75} aria-hidden="true" />
-              View in your room
-            </button>
-          ))}
-          <p className="pubp-footer">Powered by Super Major</p>
-        </>
-      )}
-
-      {/* Tap anywhere to launch AR overlay (for mobile browsers requiring a user touch gesture before entering AR) */}
-      {arAutoLaunchPending && modelLoadingStage === 'ready' && !isArActive && (!sceneViewerFile || autoArBlocked) && (
-        <div
-          id="tap-to-enter-ar-overlay"
-          className="pubp-sheet-backdrop"
-          onClick={() => {
-            setArAutoLaunchPending(false);
-            handleLaunchAR();
-          }}
-        >
-          <div className="pubp-sheet" role="dialog" aria-modal="true" aria-labelledby="pubp-ar-start-title">
-            <span className="pubp-sheet__icon" aria-hidden="true">
-              <Armchair size={26} strokeWidth={1.75} />
-            </span>
-            <h2 id="pubp-ar-start-title" className="pubp-sheet__title">View in Your Room</h2>
-            <p className="pubp-sheet__text">Tap anywhere on the screen to place this 3D model in Augmented Reality.</p>
-            <div className="pubp-sheet__actions">
-              {sceneViewerLinkProps ? (
-                <a className="pubp-sheet__btn pubp-sheet__btn--primary" {...sceneViewerLinkProps}>
-                  Tap to Launch AR
-                </a>
-              ) : (
-                <button type="button" className="pubp-sheet__btn pubp-sheet__btn--primary">
-                  Tap to Launch AR
+          {showArEntry && (
+            <div className="pubp-ctas">
+              {viewerModes.arView && (
+                <button type="button" className="pubp-cta" onClick={handleLaunchAR} disabled={modelLoadingStage !== 'ready'}>
+                  <Box size={22} strokeWidth={1.75} aria-hidden="true" />
+                  View in your room
                 </button>
               )}
-              <button
-                type="button"
-                className="pubp-sheet__btn pubp-sheet__btn--secondary"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setArAutoLaunchPending(false);
-                  exitArToViewer();
-                }}
-              >
-                Back to 3D Viewer
-              </button>
+              {viewerModes.virtualTryOn && (
+                <button
+                  type="button"
+                  className={`pubp-cta${viewerModes.arView ? ' pubp-cta--secondary' : ''}`}
+                  onClick={handleLaunchAR}
+                  disabled={modelLoadingStage !== 'ready'}
+                >
+                  <Box size={22} strokeWidth={1.75} aria-hidden="true" />
+                  Try it on
+                </button>
+              )}
             </div>
-          </div>
-        </div>
+          )}
+          <p className="pubp-footer">Powered by Super Major</p>
+        </>
       )}
 
       {/* Review Drawer (Right Side) */}
@@ -3150,42 +3379,16 @@ export const PublishedModelPage: React.FC = () => {
             </h2>
             <p className="pubp-sheet__text">
               {arQuickClosed
-                ? "Google's AR viewer closed before showing the model. Open it through Google Play Services for AR instead, or update Google Play Services for AR and try again."
+                ? 'The AR viewer closed before showing the model. Update Google Play Services for AR and try again.'
                 : arLaunchFailed
-                ? "Google's AR viewer didn't open. Make sure the Google app and Google Play Services for AR are installed and up to date, then try again."
+                ? "The AR viewer didn't open. Install or update Google Play Services for AR and try again."
                 : browserHelp.isMobile
                 ? browserHelp.message
-                : 'Scan this QR code with your mobile to view in AR.'}
+                : 'To View in AR, Use Mobile to Scan QR code'}
             </p>
             {browserHelp.isMobile && (
               <div className="pubp-sheet__actions">
-                {arQuickClosed && sceneViewerFile && (
-                  <>
-                    <a
-                      className="pubp-sheet__btn pubp-sheet__btn--primary"
-                      href={buildSceneViewerIntent(sceneViewerFile, { ...sceneViewerOpts, viaArServices: true })}
-                      onClick={(e) => {
-                        e.currentTarget.href = buildSceneViewerIntent(sceneViewerFile, { ...sceneViewerOpts, viaArServices: true });
-                        watchNativeArLaunch();
-                        window.setTimeout(() => {
-                          setArQuickClosed(false);
-                          setShowArModal(false);
-                        }, 0);
-                      }}
-                    >
-                      Open in AR
-                    </a>
-                    <a className="pubp-sheet__btn pubp-sheet__btn--secondary" href={AR_SERVICES_STORE_URL} target="_blank" rel="noreferrer">
-                      Update Google Play Services for AR
-                    </a>
-                    {sceneViewerLinkProps && (
-                      <a className="pubp-sheet__btn pubp-sheet__btn--secondary" {...sceneViewerLinkProps}>
-                        Try again
-                      </a>
-                    )}
-                  </>
-                )}
-                {arLaunchFailed && !arQuickClosed && (
+                {arLaunchFailed && !arQuickClosed && !sceneViewerFile && (
                   <button
                     type="button"
                     className="pubp-sheet__btn pubp-sheet__btn--primary"
@@ -3236,7 +3439,7 @@ export const PublishedModelPage: React.FC = () => {
                   value={projectArUrl}
                   size={Math.min(220, typeof window !== 'undefined' ? window.innerWidth - 80 : 220)}
                   style={{ width: '100%', maxWidth: '220px', height: 'auto', maxHeight: '35vh' }}
-                  level="H"
+                  level="M"
                   includeMargin={false}
                 />
               </div>

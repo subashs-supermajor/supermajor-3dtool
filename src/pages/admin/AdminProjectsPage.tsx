@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../../state/store';
+import { liveProjectsInScope } from '../../services/api/workspaceScope';
 import { useAuth } from '../../context/AuthContext';
 import { db, LiveProjectRecord } from '../../services/db/database';
 import {
@@ -23,7 +24,8 @@ export const AdminProjectsPage: React.FC = () => {
   const { projects = [], models = [], budgets = {}, getAllModels, showToast } = useStore();
   const allModels = models.length > 0 ? models : getAllModels ? getAllModels() : [];
 
-  const [liveProjects, setLiveProjects] = useState<LiveProjectRecord[]>(() => db.getLiveProjects());
+  const scopedLiveProjects = () => (currentUser ? liveProjectsInScope(currentUser) : []);
+  const [liveProjects, setLiveProjects] = useState<LiveProjectRecord[]>(scopedLiveProjects);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE' | 'DRAFT'>('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
@@ -32,7 +34,7 @@ export const AdminProjectsPage: React.FC = () => {
 
   // Sync with global database updates
   const refreshProjects = () => {
-    setLiveProjects(db.getLiveProjects());
+    setLiveProjects(scopedLiveProjects());
   };
 
   useEffect(() => {
@@ -71,7 +73,7 @@ export const AdminProjectsPage: React.FC = () => {
         existing?.ownerUsername ||
         currentUser?.username ||
         currentUser?.email?.split('@')[0] ||
-        'client';
+        '';
 
       const publicUrl =
         proj.publicUrl ||
@@ -82,22 +84,22 @@ export const AdminProjectsPage: React.FC = () => {
         id: proj.id,
         name: proj.name,
         desc: proj.desc || existing?.desc || '',
-        category: proj.cat || existing?.category || 'Eyewear',
+        category: proj.cat || existing?.category || '',
         ownerUsername,
         ownerName:
           existing?.ownerName ||
           (currentUser?.username === ownerUsername
             ? `${currentUser?.firstName || ''} ${currentUser?.lastName || ''}`.trim()
-            : (ownerUsername === 'client' ? 'Sasikumar Raman (userclient)' : ownerUsername)),
-        ownerEmail: existing?.ownerEmail || (currentUser?.username === ownerUsername ? currentUser?.email : `${ownerUsername}@supermajor.io`),
+            : ownerUsername),
+        ownerEmail: existing?.ownerEmail || (currentUser?.username === ownerUsername ? currentUser?.email : undefined),
         ownerRole: existing?.ownerRole || (currentUser?.username === ownerUsername ? currentUser?.roleType : 'USER'),
         status: isLive ? 'Live' : (existing?.status || 'Draft'),
         publicUrl,
-        modelsCount: projModels.length > 0 ? projModels.length : (existing?.modelsCount || 1),
+        modelsCount: projModels.length > 0 ? projModels.length : (existing?.modelsCount || 0),
         trianglesBudget: (budgets && budgets[proj.cat || 'Eyewear']) || existing?.trianglesBudget || 60000,
         publishedAt: proj.publishedAt || existing?.publishedAt || (isLive ? (proj.created || new Date().toISOString()) : undefined),
         updatedAt: proj.updatedAt || existing?.updatedAt || new Date().toISOString(),
-        version: proj.publishedVersion || existing?.version || 'v1.0.0',
+        version: proj.publishedVersion || existing?.version || undefined,
       });
     });
 
@@ -109,11 +111,6 @@ export const AdminProjectsPage: React.FC = () => {
     return combinedProjects.filter((item) => {
       // Search matches project name, username, description, or publicUrl
       const q = search.toLowerCase().trim();
-      const isClientMatch =
-        (q.includes('userclient') || q.includes('client')) &&
-        (item.ownerUsername === 'client' ||
-         (item.ownerEmail && item.ownerEmail.toLowerCase().includes('client')) ||
-         (item.ownerName && item.ownerName.toLowerCase().includes('client')));
 
       const matchSearch =
         !q ||
@@ -121,8 +118,7 @@ export const AdminProjectsPage: React.FC = () => {
         item.ownerUsername.toLowerCase().includes(q) ||
         (item.ownerName && item.ownerName.toLowerCase().includes(q)) ||
         (item.desc && item.desc.toLowerCase().includes(q)) ||
-        item.publicUrl.toLowerCase().includes(q) ||
-        isClientMatch;
+        item.publicUrl.toLowerCase().includes(q);
 
       // Status filter
       const matchStatus =
@@ -602,7 +598,7 @@ export const AdminProjectsPage: React.FC = () => {
                         {/* Category & Assets */}
                         <td>
                           <div style={{ fontSize: '12px', fontWeight: 500, color: 'var(--ink)' }}>
-                            {proj.category}
+                            {proj.category || 'No category'}
                           </div>
                           <div style={{ fontSize: '11px', color: 'var(--ink-3)', marginTop: '2px' }}>
                             {proj.modelsCount} {proj.modelsCount === 1 ? 'model' : 'models'} &bull;{' '}
@@ -721,13 +717,13 @@ export const AdminProjectsPage: React.FC = () => {
                       <span className="mono" style={{ fontSize: '11px', fontWeight: 600, color: 'var(--ink)' }}>
                         @{proj.ownerUsername}
                       </span>
-                      <span style={{ fontSize: '11px', color: 'var(--ink-3)' }}>&bull; {proj.category}</span>
+                      {proj.category && <span style={{ fontSize: '11px', color: 'var(--ink-3)' }}>&bull; {proj.category}</span>}
                     </div>
                   </div>
                 </div>
 
                 <p style={{ fontSize: '12px', color: 'var(--ink-2)', marginBottom: '14px', lineHeight: 1.5, flex: 1 }}>
-                  {proj.desc || `${proj.modelsCount} interactive 3D assets configured within ${budgetNum.toLocaleString()} tris budget.`}
+                  {proj.desc || `${proj.modelsCount} ${proj.modelsCount === 1 ? 'model' : 'models'}`}
                 </p>
 
                 {/* Live URL Link container on card */}

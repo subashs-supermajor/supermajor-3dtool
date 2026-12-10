@@ -22,6 +22,7 @@ import {
   AnimatableNodeInfo,
   resolveAnimTargetObject,
   queueModelViewerRender,
+  refreshModelViewerShadow,
   createTurntableClip,
   createExplodeClip,
   createAssembleClip,
@@ -88,6 +89,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
   const [scaleY, setScaleY] = useState(1);
   const [scaleZ, setScaleZ] = useState(1);
   const [isScaleLocked, setIsScaleLocked] = useState(true);
+  const [recordTime, setRecordTime] = useState<string>('0.00');
 
   // Helper to get the target Three.js object — shared resolver so the viewport
   // gizmo and this panel always act on the exact same Object3D.
@@ -197,7 +199,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
       targetObj.scale.set(scaleX, scaleY, scaleZ);
       targetObj.updateMatrixWorld?.(true);
       const mv = document.getElementById('mv');
-      if (mv) queueModelViewerRender(mv);
+      if (mv) refreshModelViewerShadow(mv);
     }
   }, [selectedTargetNode, posX, posY, posZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, anim.playing]);
 
@@ -248,7 +250,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
     }
   }, [config]);
 
-  // Handle Imported Baked Animation Playback
+  // Handle Imported Baked Animation Playback & Scrubbing
   useEffect(() => {
     const mv: any = document.getElementById('mv');
     if (!mv) return;
@@ -258,9 +260,12 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
         mv.play();
       } else {
         mv.pause();
+        if (typeof anim.time === 'number' && Number.isFinite(anim.time)) {
+          mv.currentTime = anim.time;
+        }
       }
     }
-  }, [clipName, anim.playing, isImportedActive]);
+  }, [clipName, anim.playing, anim.time, isImportedActive]);
 
   const handleCreateClip = (newClip: CustomAnimationClip) => {
     onUpdateConfig((c) => ({
@@ -353,9 +358,17 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
     });
   };
 
+  useEffect(() => {
+    const t = Math.max(0, Math.min(activeCreatedClip?.duration || 4, anim.time || 0));
+    setRecordTime(t.toFixed(2));
+  }, [anim.time, activeCreatedClip?.duration]);
+
   const handleAddAllTransformKeyframes = () => {
     if (!activeCreatedClip) return;
-    const time = Math.max(0, Math.min(activeCreatedClip.duration || 4, Number((anim.time || 0).toFixed(2))));
+    const maxDur = activeCreatedClip.duration || 4;
+    const parsed = parseFloat(recordTime);
+    const rawTime = Number.isFinite(parsed) ? parsed : (anim.time || 0);
+    const time = Math.max(0, Math.min(maxDur, Number(rawTime.toFixed(2))));
     const targetNode = animatableNodes.find((n) => n.id === selectedTargetNode) || { name: selectedTargetNode, type: 'model' };
 
     handleUpdateActiveClip((prev) => {
@@ -429,41 +442,92 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
   return (
     <div>
       {/* 1. Header */}
-      {/* <div className="rp-h">
+      <div className="rp-h">
         <div className="ic">
           <PlayIcon size={14} />
         </div>
         <div style={{ flex: 1 }}>
           <h3>Animation</h3>
-          <div className="t">Universal 3D Keyframe Engine</div>
+          <div className="t">Timeline & Keyframes</div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          {onOpenExportVideo && (
-            <button
-              className="btn btn-sec"
-              style={{ height: '26px', fontSize: '11px', gap: '4px', padding: '0 8px' }}
-              onClick={onOpenExportVideo}
-              title="Save & Export Video of animation"
-            >
-              <CameraIcon size={12} />
-              <span>Save</span>
-            </button>
-          )}
-
-          <button
-            className="btn btn-pri"
-            style={{ height: '26px', fontSize: '11px', gap: '4px', padding: '0 8px' }}
-            onClick={() => setIsCreateModalOpen(true)}
-            title="Create a new animation clip"
-          >
-            <PlusIcon size={12} />
-            <span>New Clip</span>
-          </button>
-        </div>
-      </div> */}
+      </div>
 
       <div className="rp-b">
-        {/* 2. Keyframe Object Transformations (Vectary Feature) */}
+        {/* Quick Step-by-Step Guide & 1-Click Presets */}
+        {!isImportedActive && activeCreatedClip && (
+          <div className="grp">
+
+            <div className="gh" style={{ marginBottom: '6px' }}>Quick Presets</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+              <button
+                type="button"
+                className="btn btn-sec"
+                style={{ fontSize: '11px', height: '28px', justifyContent: 'center' }}
+                onClick={() => {
+                  const mv = document.getElementById('mv') as any;
+                  if (mv) resetModelTransforms(mv);
+                  const dur = activeCreatedClip.duration || 6;
+                  const preset = createTurntableClip({ duration: dur, easing: 'linear', loop: true });
+                  onUpdateConfig((c) => ({
+                    ...c,
+                    animation: {
+                      ...c.animation,
+                      playing: true,
+                      time: 0,
+                      loop: true,
+                      pingPong: false,
+                      playbackType: 'loop',
+                      markIn: 0,
+                      markOut: dur,
+                      createdClips: (c.animation?.createdClips || []).map((clip) =>
+                        clip.id === activeCreatedClip.id
+                          ? { ...preset, id: clip.id, name: clip.name, fps: 60, playbackType: 'loop', markIn: 0, markOut: dur }
+                          : clip
+                      ),
+                    },
+                  }));
+                  showToast('Playing smooth 360° Turntable');
+                }}
+              >
+                360° Turntable
+              </button>
+              <button
+                type="button"
+                className="btn btn-sec"
+                style={{ fontSize: '11px', height: '28px', justifyContent: 'center' }}
+                onClick={() => {
+                  const mv = document.getElementById('mv') as any;
+                  if (mv) resetModelTransforms(mv);
+                  const dur = activeCreatedClip.duration || 4;
+                  const preset = createExplodeClip({ duration: dur, easing: 'easeInOut' });
+                  onUpdateConfig((c) => ({
+                    ...c,
+                    animation: {
+                      ...c.animation,
+                      playing: true,
+                      time: 0,
+                      loop: true,
+                      pingPong: true,
+                      playbackType: 'pingpong',
+                      markIn: 0,
+                      markOut: dur,
+                      createdClips: (c.animation?.createdClips || []).map((clip) =>
+                        clip.id === activeCreatedClip.id
+                          ? { ...preset, id: clip.id, name: clip.name, fps: 60, playbackType: 'pingpong', markIn: 0, markOut: dur }
+                          : clip
+                      ),
+                    },
+                  }));
+                  showToast('Playing smooth Explode View');
+                }}
+              >
+                Explode View
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 2. Keyframe Object Transformations */}
         {!isImportedActive && activeCreatedClip && (
           <div className="grp">
             <div className="gh">Record Keyframe Transforms</div>
@@ -477,11 +541,11 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
                 onChange={(e) => setSelectedTargetNode(e.target.value)}
                 style={{
                   width: '100%',
-                  padding: '6px 8px',
+                  padding: '6px 24px 6px 8px',
                   fontSize: '12px',
                   borderRadius: '6px',
                   border: '1px solid var(--line, #E5E0D6)',
-                  background: '#ffffff',
+                  backgroundColor: '#ffffff',
                   color: 'var(--ink, #16150F)',
                 }}
               >
@@ -803,14 +867,73 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              className="btn btn-pri"
-              style={{ width: '100%', fontSize: '11.5px', height: '32px', justifyContent: 'center', gap: '5px' }}
-              onClick={handleAddAllTransformKeyframes}
-            >
-              <span>+ Record Keyframe at {Math.max(0, Math.min(activeCreatedClip?.duration || 4, anim.time || 0)).toFixed(2)}s</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  height: '32px',
+                  padding: '0 8px',
+                  borderRadius: '6px',
+                  border: '1px solid var(--line, #E5E0D6)',
+                  backgroundColor: '#ffffff',
+                  flexShrink: 0,
+                }}
+                title="Keyframe time in seconds"
+              >
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={activeCreatedClip?.duration || 4}
+                  aria-label="Keyframe time in seconds"
+                  value={recordTime}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRecordTime(val);
+                    const n = parseFloat(val);
+                    const maxDur = activeCreatedClip?.duration || 4;
+                    if (Number.isFinite(n) && n >= 0 && n <= maxDur) {
+                      onUpdateConfig((c) => ({
+                        ...c,
+                        animation: { ...c.animation, time: Number(n.toFixed(2)) },
+                      }));
+                    }
+                  }}
+                  onBlur={() => {
+                    const maxDur = activeCreatedClip?.duration || 4;
+                    const n = parseFloat(recordTime);
+                    const clamped = Number.isFinite(n) ? Math.max(0, Math.min(maxDur, n)) : (anim.time || 0);
+                    setRecordTime(clamped.toFixed(2));
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      animation: { ...c.animation, time: Number(clamped.toFixed(2)) },
+                    }));
+                  }}
+                  style={{
+                    width: '54px',
+                    height: '24px',
+                    padding: '0 2px',
+                    border: 'none',
+                    background: 'transparent',
+                    fontFamily: "'Space Mono', monospace",
+                    fontSize: '12px',
+                    textAlign: 'right',
+                    outline: 'none',
+                  }}
+                />
+                <span style={{ fontSize: '11.5px', color: 'var(--ink-3)', fontFamily: "'Space Mono', monospace" }}>s</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-pri"
+                style={{ flex: 1, fontSize: '11.5px', height: '32px', justifyContent: 'center', gap: '5px', whiteSpace: 'nowrap' }}
+                onClick={handleAddAllTransformKeyframes}
+              >
+                <span>+ Record Keyframe</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -851,7 +974,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
                       animation: { ...c.animation, speed: Number(e.target.value) },
                     }))
                   }
-                  style={{ padding: '3px 6px', fontSize: '11.5px', borderRadius: '4px', border: '1px solid var(--line)' }}
+                  style={{ padding: '3px 24px 3px 8px', fontSize: '11.5px', borderRadius: '4px', border: '1px solid var(--line)', backgroundColor: '#ffffff' }}
                 >
                   <option value={0.25}>0.25x</option>
                   <option value={0.5}>0.5x</option>
@@ -870,7 +993,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
                   onClick={onOpenExportVideo}
                 >
                   <CameraIcon size={13} />
-                  <span>Export Video</span>
+                  <span>Export</span>
                 </button>
               )}
 
@@ -890,7 +1013,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
                 onClick={handleDeleteActiveClip}
               >
                 <TrashIcon size={13} />
-                <span>Delete Animation</span>
+                <span>Delete</span>
               </button>
             </div>
           </div>
@@ -942,7 +1065,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
                     onClick={onOpenExportVideo}
                   >
                     <CameraIcon size={13} />
-                    <span>Export Video</span>
+                    <span>Export</span>
                   </button>
                 )}
 
@@ -961,7 +1084,7 @@ export const AnimationInspector: React.FC<AnimationInspectorProps> = ({
                   onClick={handleDeleteImportedClip}
                 >
                   <TrashIcon size={13} />
-                  <span>Delete Animation</span>
+                  <span>Delete</span>
                 </button>
               </div>
             </div>

@@ -51,6 +51,8 @@ interface LeftPanelProps {
   onUpdateConfig?: (updater: (prev: SceneConfig) => SceneConfig) => void;
   onTogglePartVisibility?: (partName: string) => void;
   disabled?: boolean;
+  activeTab?: 'project' | 'workspaces';
+  onTabChange?: (tab: 'project' | 'workspaces') => void;
 }
 
 const WorkspaceModelCard: React.FC<{
@@ -200,10 +202,53 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   onUpdateConfig,
   onTogglePartVisibility,
   disabled = false,
+  activeTab: controlledTab,
+  onTabChange,
 }) => {
   const { showToast, models } = useStore();
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'project' | 'workspaces'>('project');
+  const [internalTab, setInternalTab] = useState<'project' | 'workspaces'>('project');
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: 'project' | 'workspaces') => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
+
+  // Workspaces tab: models grouped under their project, the open project first.
+  // Only the open project starts expanded; others open when clicked.
+  const currentProjectId = models.find((m) => m.id === modelId)?.pid;
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
+    () => new Set(currentProjectId ? [currentProjectId] : [])
+  );
+  useEffect(() => {
+    if (!currentProjectId) return;
+    setExpandedProjects((prev) => (prev.has(currentProjectId) ? prev : new Set([...prev, currentProjectId])));
+  }, [currentProjectId]);
+  const toggleProjectGroup = (pid: string) => {
+    setExpandedProjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(pid)) next.delete(pid);
+      else next.add(pid);
+      return next;
+    });
+  };
+  const projectGroups = React.useMemo(() => {
+    const groups: { pid: string; pname: string; models: typeof models }[] = [];
+    const byId = new Map<string, (typeof groups)[number]>();
+    for (const m of models) {
+      const pid = m.pid || 'unassigned';
+      let g = byId.get(pid);
+      if (!g) {
+        g = { pid, pname: m.pname || 'Untitled Project', models: [] };
+        byId.set(pid, g);
+        groups.push(g);
+      }
+      g.models.push(m);
+    }
+    return currentProjectId
+      ? [...groups.filter((g) => g.pid === currentProjectId), ...groups.filter((g) => g.pid !== currentProjectId)]
+      : groups;
+  }, [models, currentProjectId]);
 
   // All dropdowns closed by default when importing or opening a model
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -471,7 +516,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
       {activeTab === 'workspaces' ? (
         <div style={{ padding: '16px 12px' }}>
           <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--ink-3)', letterSpacing: '0.05em', marginBottom: '12px' }}>
-            Home
+            Projects
           </div>
           {/* <button
             type="button"
@@ -504,23 +549,104 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
               No models in workspaces
             </div>
           ) : (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(2, 1fr)',
-                gap: '8px',
-              }}
-            >
-              {models.map((m) => (
-                <WorkspaceModelCard
-                  key={m.id}
-                  model={m}
-                  isActive={m.id === modelId}
-                  onSelect={(id) => {
-                    if (onOpenModel) onOpenModel(id);
-                  }}
-                />
-              ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {projectGroups.map((g) => {
+                const isCurrent = g.models.some((m) => m.id === modelId);
+                const isCollapsed = !expandedProjects.has(g.pid);
+                return (
+                  <section key={g.pid} aria-label={`Project ${g.pname}`}>
+                    <button
+                      type="button"
+                      onClick={() => toggleProjectGroup(g.pid)}
+                      aria-expanded={!isCollapsed}
+                      title={g.pname}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        width: '100%',
+                        padding: '4px 2px',
+                        marginBottom: isCollapsed ? 0 : '8px',
+                        background: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        color: isCurrent ? 'var(--accent, #C05621)' : 'var(--ink, #16150F)',
+                      }}
+                    >
+                      {isCollapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
+                      <FolderIcon size={13} />
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {g.pname}
+                      </span>
+                      {isCurrent && (
+                        <span
+                          style={{
+                            fontSize: '9.5px',
+                            fontWeight: 600,
+                            padding: '1px 6px',
+                            borderRadius: '999px',
+                            background: 'rgba(192, 86, 33, 0.1)',
+                            color: 'var(--accent, #C05621)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          Current
+                        </span>
+                      )}
+                      <span style={{ fontSize: '11px', color: 'var(--ink-3, #8B857A)', flexShrink: 0 }}>
+                        {g.models.length}
+                      </span>
+                    </button>
+
+                    {!isCollapsed && (
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(2, 1fr)',
+                          gap: '8px',
+                        }}
+                      >
+                        {g.models.map((m) => (
+                          <div key={m.id} style={{ minWidth: 0 }}>
+                            <WorkspaceModelCard
+                              model={m}
+                              isActive={m.id === modelId}
+                              onSelect={(id) => {
+                                if (onOpenModel) onOpenModel(id);
+                              }}
+                            />
+                            <div
+                              title={m.name}
+                              style={{
+                                marginTop: '4px',
+                                fontSize: '11px',
+                                color: m.id === modelId ? 'var(--accent, #C05621)' : 'var(--ink-2, #6b6860)',
+                                fontWeight: m.id === modelId ? 600 : 400,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {m.name}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1312,7 +1438,6 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
                       }}
                       title={`Select and play ${c.name}`}
                     >
-                      <PlayIcon size={13} style={{ color: isPlaying ? 'var(--accent, #C05621)' : 'inherit' }} />
                       <span className="n">{c.name}</span>
                       <span className="ct">{c.duration}s</span>
                       <span

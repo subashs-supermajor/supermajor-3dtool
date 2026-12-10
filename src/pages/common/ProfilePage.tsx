@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+﻿import React, { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { isMfaRequiredByPolicy, isAdminRole } from '../../services/auth/mfaPolicy';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db/database';
 import { authApi } from '../../services/api/authApi';
@@ -9,6 +10,15 @@ import { checkPasswordStrength } from '../../services/crypto/security';
 import { useStore } from '../../state/store';
 import { RoleBadge } from '../../components/common/RoleBadge';
 import { Modal } from '../../components/common/Modal';
+import { ConfirmDeleteModal } from '../../components/modals/ConfirmDeleteModal';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  generateTotpSecret,
+  formatTotpSecret,
+  buildOtpauthUrl,
+  verifyTotp,
+  generateBackupCodes,
+} from '../../services/crypto/totp';
 import {
   SaveIcon,
   LockIcon,
@@ -21,12 +31,24 @@ import {
   TrashIcon,
 } from '../../components/icons';
 
-export const ProfilePage: React.FC = () => {
+interface ProfilePageProps {
+  /** Rendered inside the Studio shell, which already scrolls and pads its content. */
+  embedded?: boolean;
+}
+
+export const ProfilePage: React.FC<ProfilePageProps> = ({ embedded = false }) => {
   const navigate = useNavigate();
   const { currentUser, refreshUser, currentSession, role, logout } = useAuth();
   const { org, showToast } = useStore();
 
-  const [activeTab, setActiveTab] = useState<'info' | 'security' | 'preferences'>('info');
+  const [searchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<'info' | 'security' | 'preferences'>(
+    tabParam === 'security' || tabParam === 'preferences' ? tabParam : 'info'
+  );
+  // Sent here because 2FA must be set up before the rest of the app opens.
+  const mustSetUp2fa = searchParams.get('setup2fa') === '1';
+  const mfaRequiredByPolicy = isMfaRequiredByPolicy(currentUser);
 
   // Delete Account State
   const [isDeleteAccountModalOpen, setIsDeleteAccountModalOpen] = useState(false);
@@ -37,8 +59,8 @@ export const ProfilePage: React.FC = () => {
   // Personal Info Form
   const [firstName, setFirstName] = useState(currentUser?.firstName || '');
   const [lastName, setLastName] = useState(currentUser?.lastName || '');
-  const [phone, setPhone] = useState(currentUser?.phone || '+1 (555) 234-5678');
-  const [jobTitle, setJobTitle] = useState(currentUser?.jobTitle || '3D Digital Artist');
+  const [phone, setPhone] = useState(currentUser?.phone || '');
+  const [jobTitle, setJobTitle] = useState(currentUser?.jobTitle || '');
 
   // Password Change Form
   const [currentPassword, setCurrentPassword] = useState('');
@@ -48,14 +70,63 @@ export const ProfilePage: React.FC = () => {
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
   // MFA state
-  const [mfaEnabled, setMfaEnabled] = useState(currentUser?.mfaEnabled || false);
+  // On only when an authenticator is really set up (older accounts could switch
+  // it on without one).
+  const [mfaEnabled, setMfaEnabled] = useState(
+    Boolean(currentUser?.mfaEnabled && currentUser && db.getUserById(currentUser.id)?.mfaSecret)
+  );
+  // 2FA dialog: 'setup' scans a new key and checks a code, 'codes' shows the
+  // recovery codes once, 'disable' asks for a current code before turning off.
+  const [mfaDialog, setMfaDialog] = useState<'setup' | 'codes' | 'disable' | null>(null);
+  const [mfaSecret, setMfaSecret] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [isCheckingMfa, setIsCheckingMfa] = useState(false);
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [confirmRevokeAllOpen, setConfirmRevokeAllOpen] = useState(false);
 
-  // Preferences
-  const [loginAlerts, setLoginAlerts] = useState(true);
-  const [validationAlerts, setValidationAlerts] = useState(true);
-  const [publishAlerts, setPublishAlerts] = useState(true);
-  const [selectedLanguage, setSelectedLanguage] = useState('en-US');
-  const [selectedTimezone, setSelectedTimezone] = useState('America/New_York');
+  // Preferences, saved per account in this browser.
+  const prefsKey = `supermajor_${currentUser?.id || currentUser?.email || 'guest_user'}_preferences`;
+  const savedPrefs = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(prefsKey) || '{}') || {};
+    } catch {
+      return {};
+    }
+  })();
+  const browserTimezone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  })();
+  const [loginAlerts, setLoginAlerts] = useState<boolean>(savedPrefs.loginAlerts ?? true);
+  const [validationAlerts, setValidationAlerts] = useState<boolean>(savedPrefs.validationAlerts ?? true);
+  const [publishAlerts, setPublishAlerts] = useState<boolean>(savedPrefs.publishAlerts ?? true);
+  const [selectedLanguage, setSelectedLanguage] = useState<string>(savedPrefs.language || 'en-US');
+  const [selectedTimezone, setSelectedTimezone] = useState<string>(savedPrefs.timezone || browserTimezone);
+  const timezoneOptions = Array.from(
+    new Set([selectedTimezone, browserTimezone, 'America/New_York', 'America/Los_Angeles', 'Europe/London', 'Asia/Kolkata', 'UTC'])
+  );
+
+  const handleSavePreferences = () => {
+    try {
+      localStorage.setItem(
+        prefsKey,
+        JSON.stringify({
+          loginAlerts,
+          validationAlerts,
+          publishAlerts,
+          language: selectedLanguage,
+          timezone: selectedTimezone,
+        })
+      );
+      showToast('Preferences saved');
+    } catch {
+      showToast('Preferences could not be saved in this browser.');
+    }
+  };
 
   // Sessions list
   const sessions = currentUser ? db.getUserSessions(currentUser.id) : [];
@@ -93,9 +164,9 @@ export const ProfilePage: React.FC = () => {
 
     setIsUpdatingPassword(true);
     try {
-      const res = await authApi.changePassword(currentUser.id, currentPassword, newPassword);
+      const res = await authApi.changePassword(currentUser.id, currentPassword, newPassword, currentSession?.id);
       if (res.success) {
-        showToast('Password updated successfully');
+        showToast('Password updated. Other devices have been signed out.');
         setCurrentPassword('');
         setNewPassword('');
         setConfirmPassword('');
@@ -107,28 +178,102 @@ export const ProfilePage: React.FC = () => {
     }
   };
 
+  // Accounts from before real 2FA setup have no secret, so there's no code to check.
+  const hasMfaSecret = Boolean(currentUser && db.getUserById(currentUser.id)?.mfaSecret);
+
+  const closeMfaDialog = () => {
+    setMfaDialog(null);
+    setMfaCode('');
+    setMfaError(null);
+  };
+
   const handleToggleMfa = () => {
     if (!currentUser) return;
-    const user = db.getUserById(currentUser.id);
-    if (user) {
-      const nextState = !user.mfaEnabled;
-      user.mfaEnabled = nextState;
-      db.saveUser(user);
-      setMfaEnabled(nextState);
-      refreshUser();
-      showToast(nextState ? '2FA enabled on your account' : '2FA disabled');
+    setMfaCode('');
+    setMfaError(null);
+    if (mfaEnabled) {
+      if (mfaRequiredByPolicy) {
+        showToast("Two-factor authentication is required for administrators and can't be turned off.");
+        return;
+      }
+      setMfaDialog('disable');
+    } else {
+      setMfaSecret(generateTotpSecret());
+      setMfaDialog('setup');
     }
   };
 
+  const autoOpenedSetupRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!mustSetUp2fa || mfaEnabled || autoOpenedSetupRef.current || isAdminRole(currentUser?.roleType)) return;
+    autoOpenedSetupRef.current = true;
+    setActiveTab('security');
+    handleToggleMfa();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mustSetUp2fa, mfaEnabled]);
+
+  const handleConfirmMfaSetup = async () => {
+    if (!currentUser) return;
+    setIsCheckingMfa(true);
+    try {
+      if (!(await verifyTotp(mfaSecret, mfaCode))) {
+        setMfaError('That code does not match. Check that the time on your phone is correct and enter the newest code.');
+        return;
+      }
+      const user = db.getUserById(currentUser.id);
+      if (!user) return;
+      const codes = generateBackupCodes();
+      user.mfaEnabled = true;
+      user.mfaSecret = mfaSecret;
+      user.backupCodes = codes;
+      db.saveUser(user);
+      setMfaEnabled(true);
+      refreshUser();
+      setBackupCodes(codes);
+      setMfaCode('');
+      setMfaError(null);
+      setMfaDialog('codes');
+      showToast('2FA turned on');
+    } finally {
+      setIsCheckingMfa(false);
+    }
+  };
+
+  const handleConfirmMfaDisable = async () => {
+    if (!currentUser) return;
+    const user = db.getUserById(currentUser.id);
+    if (!user) return;
+    setIsCheckingMfa(true);
+    try {
+      if (user.mfaSecret && !(await verifyTotp(user.mfaSecret, mfaCode))) {
+        setMfaError('That code is not correct. Enter the current code from your authenticator app.');
+        return;
+      }
+      user.mfaEnabled = false;
+      user.mfaSecret = undefined;
+      user.backupCodes = [];
+      db.saveUser(user);
+      setMfaEnabled(false);
+      refreshUser();
+      closeMfaDialog();
+      showToast('2FA turned off');
+    } finally {
+      setIsCheckingMfa(false);
+    }
+  };
+
+  const [, setSessionsVersion] = useState(0);
   const handleRevokeSession = (sessionId: string) => {
     db.revokeSession(sessionId);
+    setSessionsVersion((v) => v + 1);
     showToast('Session revoked');
   };
 
   const handleRevokeAllOtherSessions = () => {
     if (!currentUser || !currentSession) return;
     db.revokeAllUserSessions(currentUser.id, currentSession.id);
-    showToast('All other active sessions revoked');
+    setSessionsVersion((v) => v + 1);
+    showToast('All other devices signed out');
   };
 
   const handleDeleteAccount = async () => {
@@ -168,6 +313,10 @@ export const ProfilePage: React.FC = () => {
         localStorage.removeItem(prefix + 'activity');
         localStorage.removeItem(prefix + 'org');
         localStorage.removeItem(prefix + 'team_members');
+        localStorage.removeItem(prefix + 'deleted_projects');
+        localStorage.removeItem(prefix + 'binned_model_ids');
+        localStorage.removeItem(prefix + 'archived_project_meta');
+        localStorage.removeItem(prefix + 'preferences');
       } catch {}
 
       // 5. Log out current session
@@ -193,61 +342,42 @@ export const ProfilePage: React.FC = () => {
   ];
 
   return (
-    <div className="admin-content-scroll">
+    <div className={embedded ? undefined : 'admin-content-scroll'}>
       {/* Profile Banner Card */}
-      <div
-        className="settings-card"
-        style={{
-          marginBottom: '24px',
-          background: 'linear-gradient(135deg, var(--paper) 0%, var(--sunken) 100%)',
-          padding: '24px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
-            <div
-              style={{
-                width: '64px',
-                height: '64px',
-                borderRadius: '50%',
-                background: 'linear-gradient(135deg, var(--blue) 0%, #7A4DD6 100%)',
-                color: '#fff',
-                display: 'grid',
-                placeItems: 'center',
-                fontSize: '22px',
-                fontWeight: 700,
-                boxShadow: '0 4px 16px rgba(44, 85, 232, 0.25)',
-                border: '2px solid rgba(255, 255, 255, 0.2)',
-                flexShrink: 0,
-              }}
-            >
+      <div className="profile-hero">
+        <div className="profile-hero-main">
+          {currentUser?.avatar ? (
+            <img className="profile-avatar" src={currentUser.avatar} alt="" />
+          ) : (
+            <div className="profile-avatar" aria-hidden="true">
               {initials}
             </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                <h1 style={{ fontSize: '20px', fontWeight: 700, margin: 0 }}>
-                  {firstName} {lastName}
-                </h1>
-                {currentUser?.roleType && <RoleBadge role={currentUser.roleType} />}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '13px', color: 'var(--ink-2)' }}>
-                <span>{currentUser?.email}</span>
-                <span>&bull;</span>
-                <span className="mono" style={{ fontSize: '12px' }}>{jobTitle}</span>
-                <span>&bull;</span>
-                <span className="chip" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                  {currentUser?.organizationName || org?.name || 'Studio Workspace'}
-                </span>
-              </div>
+          )}
+          <div style={{ minWidth: 0 }}>
+            <div className="profile-name-row">
+              <h1>
+                {firstName} {lastName}
+              </h1>
+              {currentUser?.roleType && <RoleBadge role={currentUser.roleType} />}
+            </div>
+            <div className="profile-meta">
+              <span>{currentUser?.email}</span>
+              {jobTitle && (
+                <>
+                  <span className="dotsep">&bull;</span>
+                  <span>{jobTitle}</span>
+                </>
+              )}
+              <span className="dotsep">&bull;</span>
+              <span className="chip" style={{ fontSize: '11px', padding: '2px 8px' }}>
+                {currentUser?.organizationName || org?.name || 'Studio Workspace'}
+              </span>
             </div>
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span className="chip live" style={{ fontSize: '11px' }}>
-              Account Active
-            </span>
-          </div>
         </div>
+        <span className="chip live" style={{ fontSize: '11px' }}>
+          Account Active
+        </span>
       </div>
 
       {/* Tab Navigation */}
@@ -267,23 +397,30 @@ export const ProfilePage: React.FC = () => {
 
       {/* ── TAB 1: PERSONAL INFORMATION ── */}
       {activeTab === 'info' && (
-        <div style={{ maxWidth: '680px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div className="settings-body" key="info">
           <div className="settings-card">
             <div className="settings-card-header">
-              <div>
-                <h3>Personal Identity &amp; Contact</h3>
-                <p>Update your public creator profile and workspace contact details</p>
+              <div className="settings-card-title">
+                <span className="settings-card-icon" aria-hidden="true">
+                  <UsersIcon size={16} />
+                </span>
+                <div>
+                  <h3>Personal Identity &amp; Contact</h3>
+                  <p>Update your public creator profile and workspace contact details.</p>
+                </div>
               </div>
             </div>
 
             <form onSubmit={handleUpdateInfo}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
+              <div className="settings-grid-2" style={{ marginBottom: '16px' }}>
                 <div className="settings-field">
-                  <label>First Name</label>
+                  <label htmlFor="pf-first">First name</label>
                   <div className="settings-input-addon">
                     <input
+                      id="pf-first"
                       type="text"
                       required
+                      autoComplete="given-name"
                       value={firstName}
                       onChange={(e) => setFirstName(e.target.value)}
                       placeholder="e.g. Alex"
@@ -292,11 +429,13 @@ export const ProfilePage: React.FC = () => {
                 </div>
 
                 <div className="settings-field">
-                  <label>Last Name</label>
+                  <label htmlFor="pf-last">Last name</label>
                   <div className="settings-input-addon">
                     <input
+                      id="pf-last"
                       type="text"
                       required
+                      autoComplete="family-name"
                       value={lastName}
                       onChange={(e) => setLastName(e.target.value)}
                       placeholder="e.g. Morgan"
@@ -305,103 +444,80 @@ export const ProfilePage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="settings-field" style={{ marginBottom: '16px' }}>
-                <label>Work Email Address</label>
+              <div className="settings-field">
+                <label htmlFor="pf-email">Work email address</label>
                 <div className="settings-input-addon">
+                  <input id="pf-email" type="email" value={currentUser?.email || ''} disabled />
+                  <span className="addon-text ok">
+                    <CheckCircleIcon size={13} style={{ marginRight: 5 }} />
+                    Verified
+                  </span>
+                </div>
+                <div className="settings-hint">Your email address is managed by your workspace administrator.</div>
+              </div>
+
+              <div className="settings-field">
+                <label htmlFor="pf-job">Workspace job title</label>
+                <div className="settings-input-addon" style={{ maxWidth: '360px' }}>
                   <input
-                    type="email"
-                    value={currentUser?.email || ''}
-                    disabled
-                    style={{ background: 'var(--sunken)', cursor: 'not-allowed', color: 'var(--ink-2)' }}
+                    id="pf-job"
+                    type="text"
+                    autoComplete="organization-title"
+                    value={jobTitle}
+                    onChange={(e) => setJobTitle(e.target.value)}
+                    placeholder="e.g. 3D Digital Artist"
                   />
-                  <span className="addon-text">Verified</span>
-                </div>
-                <div style={{ fontSize: '11px', color: 'var(--ink-3)', marginTop: '4px' }}>
-                  Email address is managed by your workspace administrator.
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '20px' }}>
-                {/* <div className="settings-field">
-                  <label>Phone Number</label>
-                  <div className="settings-input-addon">
-                    <input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+1 (555) 000-0000"
-                    />
-                  </div>
-                </div> */}
-
-                <div className="settings-field">
-                  <label>Workspace Job Title</label>
-                  <div className="settings-input-addon">
-                    <input
-                      type="text"
-                      value={jobTitle}
-                      onChange={(e) => setJobTitle(e.target.value)}
-                      placeholder="e.g. 3D Digital Artist"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '24px', paddingTop: '20px', borderTop: '1px solid var(--line)', flexWrap: 'wrap', gap: '12px' }}>
-                <button
-                  type="submit"
-                  className="btn btn-pri"
-                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                >
+              <div className="settings-actions">
+                <button type="submit" className="btn btn-pri" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <SaveIcon size={14} />
-                  <span>Save</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="btn"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: '#ef4444',
-                    color: '#ffffff',
-                    border: 'none',
-                    fontWeight: 600,
-                    padding: '8px 16px',
-                    borderRadius: 'var(--r-sm)',
-                    cursor: 'pointer',
-                    fontSize: '13px',
-                  }}
-                  onClick={() => {
-                    setDeleteConfirmInput('');
-                    setIsDeleteAccountModalOpen(true);
-                  }}
-                >
-                  <TrashIcon size={14} />
-                  <span>Delete Account</span>
+                  <span>Save changes</span>
                 </button>
               </div>
             </form>
           </div>
 
+          {/* Deleting the account sits apart from the form so it can't be hit by mistake. */}
+          <div className="settings-card is-danger">
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <div className="settings-row-title" style={{ color: 'var(--red)' }}>
+                  <AlertTriangleIcon size={15} />
+                  Delete account
+                </div>
+                <div className="settings-row-desc">
+                  Permanently removes your account and personal data. This can&apos;t be undone.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => {
+                  setDeleteConfirmInput('');
+                  setIsDeleteAccountModalOpen(true);
+                }}
+              >
+                <TrashIcon size={14} />
+                <span>Delete account</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {/* ── TAB 2: PASSWORD & SECURITY ── */}
       {activeTab === 'security' && (
-        <div style={{ maxWidth: '720px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div className="settings-body" key="security">
           {/* Change Password Card */}
           <div className="settings-card">
             <div className="settings-card-header">
-              <div>
-                <h3>Change Account Password</h3>
-                <p>Ensure your account uses a secure, high-entropy passphrase</p>
-              </div>
+              <div className="settings-card-title"><span className="settings-card-icon" aria-hidden="true"><LockIcon size={16} /></span><div><h3>Change Account Password</h3><p>Ensure your account uses a secure, high-entropy passphrase</p></div></div>
             </div>
 
             {passwordError && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 14px', background: 'rgba(231,76,60,0.1)', color: '#e74c3c', borderRadius: 'var(--r-sm)', fontSize: '12px', marginBottom: '16px' }}>
+              <div className="settings-callout red" role="alert">
                 <AlertTriangleIcon size={16} />
                 <span>{passwordError}</span>
               </div>
@@ -411,10 +527,15 @@ export const ProfilePage: React.FC = () => {
               <div style={{ marginBottom: '14px' }}>
                 <PasswordInput
                   label="Current Password"
-                  placeholder="Enter your current password"
+                  placeholder="••••••••••••"
+                  autoComplete="current-password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                 />
+                <div className="settings-hint">
+                  Your saved password is shown as dots. For your security it is stored scrambled and can&apos;t be
+                  displayed, so type it to confirm it&apos;s you. The eye icon shows what you type.
+                </div>
               </div>
 
               <div style={{ marginBottom: '14px' }}>
@@ -448,14 +569,20 @@ export const ProfilePage: React.FC = () => {
             </form>
           </div>
 
-          {/* Two-Factor Authentication (2FA) */}
+          {/* Two-Factor Authentication (2FA): not offered to admins and super admins */}
+          {!isAdminRole(currentUser?.roleType) && (
           <div className="settings-card">
             <div className="settings-card-header">
-              <div>
-                <h3>Two-Factor Authentication (2FA)</h3>
-                <p>Protect your creator access with time-based OTP codes (Google Authenticator, Authy)</p>
-              </div>
+              <div className="settings-card-title"><span className="settings-card-icon green" aria-hidden="true"><ShieldIcon size={16} /></span><div><h3>Two-Factor Authentication (2FA)</h3><p>Protect your creator access with time-based OTP codes (Google Authenticator, Authy)</p></div></div>
             </div>
+
+            {(mustSetUp2fa || mfaRequiredByPolicy) && !mfaEnabled && (
+              <div role="alert" className="settings-callout">
+                {mfaRequiredByPolicy
+                  ? 'Your platform requires two-factor authentication for administrators. Set it up to continue using Super Major.'
+                  : 'Two-factor authentication was switched on for this account but never connected to an authenticator app. Set it up to continue.'}
+              </div>
+            )}
 
             <div className="settings-row" style={{ borderBottom: 'none', paddingBottom: 0 }}>
               <div className="settings-row-info">
@@ -477,27 +604,23 @@ export const ProfilePage: React.FC = () => {
             </div>
 
             {mfaEnabled && (
-              <div style={{ marginTop: '16px', padding: '12px 14px', background: 'rgba(39,174,96,0.1)', borderRadius: 'var(--r-sm)', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--moss)' }}>
+              <div className="settings-callout green">
                 <CheckCircleIcon size={16} />
-                <span style={{ fontSize: '12px', fontWeight: 500 }}>
-                  Two-Factor Authentication is currently active on your account.
-                </span>
+                <span style={{ fontWeight: 500 }}>Two-Factor Authentication is currently active on your account.</span>
               </div>
             )}
           </div>
+          )}
 
           {/* Active Device Sessions */}
           <div className="settings-card">
             <div className="settings-card-header">
-              <div>
-                <h3>Active Device Sessions</h3>
-                <p>Web browsers and workstations currently authenticated with your account</p>
-              </div>
+              <div className="settings-card-title"><span className="settings-card-icon blue" aria-hidden="true"><BoxIcon size={16} /></span><div><h3>Active Device Sessions</h3><p>Web browsers and workstations currently authenticated with your account</p></div></div>
               <button
                 type="button"
                 className="btn btn-sec"
                 style={{ fontSize: '11px', color: 'var(--red, #e74c3c)', height: '28px' }}
-                onClick={handleRevokeAllOtherSessions}
+                onClick={() => setConfirmRevokeAllOpen(true)}
               >
                 Logout All Other Devices
               </button>
@@ -505,53 +628,33 @@ export const ProfilePage: React.FC = () => {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {sessions.length === 0 ? (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '12px 14px',
-                    background: 'var(--sunken)',
-                    borderRadius: 'var(--r-sm)',
-                    border: '1px solid var(--line-2)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <div style={{ width: '32px', height: '32px', borderRadius: 'var(--r-sm)', background: 'var(--blue-bg)', color: 'var(--blue)', display: 'grid', placeItems: 'center' }}>
+                <div className="settings-session">
+                  <div className="settings-session-main">
+                    <div className="settings-session-icon">
                       <BoxIcon size={16} />
                     </div>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: '13px' }}>Current Browser Session</div>
-                      <div className="mono" style={{ fontSize: '11px', color: 'var(--ink-3)' }}>127.0.0.1 &bull; Active Now</div>
+                      <div className="settings-session-title">Current Browser Session</div>
+                      <div className="settings-session-sub mono">Active now</div>
                     </div>
                   </div>
                   <span className="chip live" style={{ fontSize: '10px' }}>Current Device</span>
                 </div>
               ) : (
                 sessions.map((ses) => (
-                  <div
-                    key={ses.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '12px 14px',
-                      background: 'var(--sunken)',
-                      borderRadius: 'var(--r-sm)',
-                      border: '1px solid var(--line-2)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                      <div style={{ width: '32px', height: '32px', borderRadius: 'var(--r-sm)', background: 'var(--blue-bg)', color: 'var(--blue)', display: 'grid', placeItems: 'center' }}>
+                  <div key={ses.id} className="settings-session">
+                    <div className="settings-session-main">
+                      <div className="settings-session-icon">
                         <BoxIcon size={16} />
                       </div>
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <div className="settings-session-title">
                           <span>{ses.browser} on {ses.os}</span>
                           {ses.id === currentSession?.id && <span className="chip live" style={{ fontSize: '10px' }}>Current</span>}
                         </div>
-                        <div className="mono" style={{ fontSize: '11px', color: 'var(--ink-3)', marginTop: '2px' }}>
-                          IP: {ses.ip} &bull; Location: {ses.location} &bull; Last active: {new Date(ses.lastActiveAt).toLocaleTimeString()}
+                        <div className="settings-session-sub mono">
+                          Signed in {new Date(ses.createdAt).toLocaleString()} &bull; Last active{' '}
+                          {new Date(ses.lastActiveAt).toLocaleString()}
                         </div>
                       </div>
                     </div>
@@ -576,23 +679,20 @@ export const ProfilePage: React.FC = () => {
 
       {/* ── TAB 3: PREFERENCES & ALERTS ── */}
       {activeTab === 'preferences' && (
-        <div style={{ maxWidth: '680px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div className="settings-body" key="preferences">
           <div className="settings-card">
             <div className="settings-card-header">
-              <div>
-                <h3>Localization &amp; Interface</h3>
-                <p>Preferred language and timezone formatting</p>
-              </div>
+              <div className="settings-card-title"><span className="settings-card-icon blue" aria-hidden="true"><SlidersIcon size={16} /></span><div><h3>Localization &amp; Interface</h3><p>Preferred language and timezone formatting</p></div></div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '20px' }}>
+            <div className="settings-grid-2">
               <div className="settings-field">
                 <label>Display Language</label>
                 <div className="settings-input-addon">
                   <select
                     value={selectedLanguage}
                     onChange={(e) => setSelectedLanguage(e.target.value)}
-                    style={{ width: '100%', background: 'transparent', border: 'none', color: 'var(--ink)', fontSize: '13px', outline: 'none' }}
+                   
                   >
                     <option value="en-US">English (United States)</option>
                     <option value="en-GB">English (United Kingdom)</option>
@@ -609,13 +709,14 @@ export const ProfilePage: React.FC = () => {
                   <select
                     value={selectedTimezone}
                     onChange={(e) => setSelectedTimezone(e.target.value)}
-                    style={{ width: '100%', background: 'transparent', border: 'none', color: 'var(--ink)', fontSize: '13px', outline: 'none' }}
+                   
                   >
-                    <option value="America/New_York">America/New_York (EST / EDT)</option>
-                    <option value="America/Los_Angeles">America/Los_Angeles (PST / PDT)</option>
-                    <option value="Europe/London">Europe/London (GMT / BST)</option>
-                    <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
-                    <option value="UTC">UTC (Universal Time)</option>
+                    {timezoneOptions.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                        {tz === browserTimezone ? ' (this device)' : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -624,10 +725,7 @@ export const ProfilePage: React.FC = () => {
 
           <div className="settings-card">
             <div className="settings-card-header">
-              <div>
-                <h3>Notification Preferences</h3>
-                <p>Control what workspace activity triggers email and desktop alerts</p>
-              </div>
+              <div className="settings-card-title"><span className="settings-card-icon" aria-hidden="true"><SlidersIcon size={16} /></span><div><h3>Notification Preferences</h3><p>Control what workspace activity triggers email and desktop alerts</p></div></div>
             </div>
 
             <div className="settings-row">
@@ -675,12 +773,12 @@ export const ProfilePage: React.FC = () => {
               </label>
             </div>
 
-            <div style={{ marginTop: '20px' }}>
+            <div className="settings-actions">
               <button
                 type="button"
                 className="btn btn-pri"
                 style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                onClick={() => showToast('Preferences saved successfully')}
+                onClick={handleSavePreferences}
               >
                 <SaveIcon size={14} />
                 <span>Save Preferences</span>
@@ -814,6 +912,208 @@ export const ProfilePage: React.FC = () => {
           </button>
         </div>
       </Modal>
+
+      {/* Two-factor authentication: set up, recovery codes, turn off */}
+      <Modal
+        isOpen={mfaDialog !== null}
+        maxWidth={460}
+        onClose={() => {
+          if (!isCheckingMfa) closeMfaDialog();
+        }}
+      >
+        <div style={{ padding: '22px 24px 16px' }}>
+          {mfaDialog === 'setup' && (
+            <>
+              <h3 style={{ fontSize: '16px', fontWeight: 600, margin: 0 }}>Turn on two-factor authentication</h3>
+              <ol style={{ fontSize: '13px', color: 'var(--ink-2)', lineHeight: 1.55, paddingLeft: '18px', margin: '10px 0 14px' }}>
+                <li>Open an authenticator app such as Google Authenticator, Authy or 1Password.</li>
+                <li>Scan this QR code, or enter the setup key by hand.</li>
+                <li>Type the 6-digit code the app shows.</li>
+              </ol>
+              <div style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '14px' }}>
+                <div style={{ padding: '8px', background: '#fff', border: '1px solid var(--line)', borderRadius: 'var(--r-sm)' }}>
+                  <QRCodeSVG
+                    value={buildOtpauthUrl(mfaSecret, currentUser?.email || 'account')}
+                    size={132}
+                    title="QR code for your authenticator app"
+                  />
+                </div>
+                <div style={{ flex: 1, minWidth: '160px' }}>
+                  <div style={{ fontSize: '12px', color: 'var(--ink-3)', marginBottom: '4px' }}>Setup key</div>
+                  <code style={{ display: 'block', fontSize: '12.5px', wordBreak: 'break-all', color: 'var(--ink)', marginBottom: '8px' }}>
+                    {formatTotpSecret(mfaSecret)}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-sec"
+                    style={{ height: '28px', fontSize: '12px' }}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(mfaSecret).then(
+                        () => showToast('Setup key copied'),
+                        () => showToast('Could not copy. Select the key and copy it by hand.')
+                      );
+                    }}
+                  >
+                    Copy key
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {mfaDialog === 'disable' && (
+            <>
+              <h3 style={{ fontSize: '16px', fontWeight: 600, margin: 0 }}>Turn off two-factor authentication?</h3>
+              <p style={{ fontSize: '13px', color: 'var(--ink-2)', lineHeight: 1.5, margin: '8px 0 14px' }}>
+                Your account will be protected by your password only.
+                {hasMfaSecret ? ' Enter the current code from your authenticator app to confirm.' : ''}
+              </p>
+            </>
+          )}
+
+          {(mfaDialog === 'setup' || (mfaDialog === 'disable' && hasMfaSecret)) && (
+            <form
+              id="mfa-code-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (mfaDialog === 'setup') handleConfirmMfaSetup();
+                else handleConfirmMfaDisable();
+              }}
+            >
+              <label htmlFor="mfa-code" style={{ display: 'block', fontSize: '12.5px', fontWeight: 500, marginBottom: '6px' }}>
+                6-digit code
+              </label>
+              <input
+                id="mfa-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                autoFocus
+                value={mfaCode}
+                onChange={(e) => {
+                  setMfaCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  setMfaError(null);
+                }}
+                aria-invalid={Boolean(mfaError)}
+                aria-describedby={mfaError ? 'mfa-code-error' : undefined}
+                placeholder="123456"
+                style={{
+                  width: '100%',
+                  padding: '9px 12px',
+                  fontSize: '16px',
+                  letterSpacing: '4px',
+                  border: `1px solid ${mfaError ? 'var(--red, #B23B2E)' : 'var(--line)'}`,
+                  borderRadius: 'var(--r-sm)',
+                  background: 'var(--paper)',
+                  color: 'var(--ink)',
+                  boxSizing: 'border-box',
+                }}
+              />
+              {mfaError && (
+                <div id="mfa-code-error" role="alert" style={{ fontSize: '12px', color: 'var(--red, #B23B2E)', marginTop: '6px' }}>
+                  {mfaError}
+                </div>
+              )}
+            </form>
+          )}
+
+          {mfaDialog === 'codes' && (
+            <>
+              <h3 style={{ fontSize: '16px', fontWeight: 600, margin: 0 }}>Save your recovery codes</h3>
+              <p style={{ fontSize: '13px', color: 'var(--ink-2)', lineHeight: 1.5, margin: '8px 0 12px' }}>
+                If you lose your phone, each code lets you sign in once. Keep them somewhere safe. They won't be shown again.
+              </p>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(2, 1fr)',
+                  gap: '6px 16px',
+                  padding: '12px 14px',
+                  background: 'var(--sunken)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 'var(--r-sm)',
+                  fontFamily: 'ui-monospace, monospace',
+                  fontSize: '13px',
+                }}
+              >
+                {backupCodes.map((c) => (
+                  <span key={c}>{c}</span>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div
+          className="mfoot"
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '8px',
+            padding: '12px 24px',
+            background: 'var(--bg, #F7F5F1)',
+            borderTop: '1px solid var(--line)',
+          }}
+        >
+          {mfaDialog === 'codes' ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sec"
+                onClick={() => {
+                  navigator.clipboard?.writeText(backupCodes.join('\n')).then(
+                    () => showToast('Recovery codes copied'),
+                    () => showToast('Could not copy. Select the codes and copy them by hand.')
+                  );
+                }}
+              >
+                Copy codes
+              </button>
+              <button type="button" className="btn btn-pri" onClick={closeMfaDialog}>
+                I've saved them
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn btn-sec" onClick={closeMfaDialog} disabled={isCheckingMfa}>
+                Cancel
+              </button>
+              {mfaDialog === 'setup' || hasMfaSecret ? (
+                <button
+                  type="submit"
+                  form="mfa-code-form"
+                  className={mfaDialog === 'setup' ? 'btn btn-pri' : 'btn'}
+                  style={mfaDialog === 'setup' ? undefined : { background: 'var(--red, #B23B2E)', color: '#fff', fontWeight: 600 }}
+                  disabled={mfaCode.length !== 6 || isCheckingMfa}
+                >
+                  {isCheckingMfa ? 'Checking…' : mfaDialog === 'setup' ? 'Turn on 2FA' : 'Turn off 2FA'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ background: 'var(--red, #B23B2E)', color: '#fff', fontWeight: 600 }}
+                  onClick={handleConfirmMfaDisable}
+                  disabled={isCheckingMfa}
+                >
+                  Turn off 2FA
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </Modal>
+
+      <ConfirmDeleteModal
+        isOpen={confirmRevokeAllOpen}
+        title="Sign out all other devices?"
+        itemName=""
+        confirmLabel="Sign out other devices"
+        message="Every other browser and device signed in to your account will be signed out. This one stays signed in."
+        onClose={() => setConfirmRevokeAllOpen(false)}
+        onConfirm={handleRevokeAllOtherSessions}
+      />
     </div>
   );
 };

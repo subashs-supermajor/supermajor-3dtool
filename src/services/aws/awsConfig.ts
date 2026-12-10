@@ -11,23 +11,31 @@ const STORAGE_KEYS = {
   MAX_UPLOAD_MB: 'aws_max_upload_size_mb',
 };
 
+// Credentials typed into System Settings are kept in memory for the connection
+// test only and are never written to the browser's storage. Ones saved there by
+// earlier versions are removed.
+let sessionCredentials: { accessKeyId: string; secretAccessKey: string } | null = null;
+try {
+  localStorage.removeItem(STORAGE_KEYS.ACCESS_KEY_ID);
+  localStorage.removeItem(STORAGE_KEYS.SECRET_ACCESS_KEY);
+} catch { }
+
+/** Uses these credentials until the page is reloaded; nothing is stored. */
+export const setSessionAwsCredentials = (accessKeyId: string, secretAccessKey: string): void => {
+  sessionCredentials =
+    accessKeyId.trim() && secretAccessKey.trim()
+      ? { accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim() }
+      : null;
+};
+
 export const getAwsConfig = (): AwsConfig => {
   const metaEnv = (import.meta as any).env || {};
 
   // NOTE: never hardcode credentials here — anything in frontend code (including
   // VITE_* env vars) ships to the browser. Publishing goes through the secure
   // backend (server/); these values only feed the SuperAdmin diagnostics panel.
-  let accessKeyId = (
-    localStorage.getItem(STORAGE_KEYS.ACCESS_KEY_ID) ||
-    metaEnv.VITE_AWS_ACCESS_KEY_ID ||
-    ''
-  ).trim();
-
-  let secretAccessKey = (
-    localStorage.getItem(STORAGE_KEYS.SECRET_ACCESS_KEY) ||
-    metaEnv.VITE_AWS_SECRET_ACCESS_KEY ||
-    ''
-  ).trim();
+  let accessKeyId = (sessionCredentials?.accessKeyId || metaEnv.VITE_AWS_ACCESS_KEY_ID || '').trim();
+  let secretAccessKey = (sessionCredentials?.secretAccessKey || metaEnv.VITE_AWS_SECRET_ACCESS_KEY || '').trim();
 
   // If Access Key ID and Secret Access Key were accidentally swapped in input/storage:
   if (accessKeyId.length > 30 && (secretAccessKey.startsWith('AKIA') || secretAccessKey.startsWith('ASIA'))) {
@@ -85,12 +93,6 @@ export const getAwsConfig = (): AwsConfig => {
 };
 
 export const saveAwsConfig = (config: Partial<AwsConfig>): void => {
-  if (config.accessKeyId !== undefined) {
-    localStorage.setItem(STORAGE_KEYS.ACCESS_KEY_ID, config.accessKeyId.trim());
-  }
-  if (config.secretAccessKey !== undefined) {
-    localStorage.setItem(STORAGE_KEYS.SECRET_ACCESS_KEY, config.secretAccessKey.trim());
-  }
   if (config.region !== undefined) {
     localStorage.setItem(STORAGE_KEYS.REGION, config.region.trim());
   }

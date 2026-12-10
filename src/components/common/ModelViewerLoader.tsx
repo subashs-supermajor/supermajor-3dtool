@@ -22,6 +22,8 @@ interface ModelViewerLoaderProps {
    * 'editor': the same quiet layout for the editor's 3D area (global.css, .mvl).
    */
   appearance?: 'card' | 'product' | 'editor';
+  /** Optional status line shown under the title, e.g. "Slow connection — still loading…". */
+  note?: string | null;
 }
 
 export const ModelViewerLoader: React.FC<ModelViewerLoaderProps> = ({
@@ -34,6 +36,7 @@ export const ModelViewerLoader: React.FC<ModelViewerLoaderProps> = ({
   isArMode = false,
   onBackTo3D,
   appearance = 'card',
+  note,
 }) => {
   if (loadingStage === 'ready') return null;
 
@@ -59,13 +62,14 @@ export const ModelViewerLoader: React.FC<ModelViewerLoaderProps> = ({
       <div id="model-viewer-loader-overlay" className={`${b} ${b}--stage`} role={isError ? 'alert' : 'status'} aria-live="polite">
         {!isError && <span className={`${b}__spinner`} aria-hidden="true" />}
         <p className={`${b}__title`}>{title}</p>
-        <p className={`${b}__text`}>{subtitle}</p>
+        <p className={`${b}__text`}>{note && !isError ? note : subtitle}</p>
         {!isError && (
           <span className={`${b}__bar`} aria-hidden="true">
             <span style={progress > 0 ? { width: `${Math.max(pct, 8)}%`, animation: 'none', left: 0 } : undefined} />
           </span>
         )}
-        {!isError && progress > 0 && progress < 100 && <p className={`${b}__pct`}>{pct}%</p>}
+        {/* Counts all the way to 100% (shown while the scene is being prepared). */}
+        {!isError && progress > 0 && <p className={`${b}__pct`}>{pct}%</p>}
         {isError && onRetry && (
           <button
             type="button"

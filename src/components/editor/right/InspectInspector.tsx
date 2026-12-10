@@ -10,6 +10,7 @@ interface InspectInspectorProps {
     mb: number;
     tris: number;
     materials: number;
+    drawCalls?: number;
   };
 }
 
@@ -85,7 +86,7 @@ export const InspectInspector: React.FC<InspectInspectorProps> = ({
 
           <div className="irow" style={{ marginTop: '8px' }}>
             <span className="k">Draw calls</span>
-            <span className="v">{Math.max(1, stats.materials * 2)}</span>
+            <span className="v">{stats.drawCalls ?? '—'}</span>
           </div>
         </div>
       </div>

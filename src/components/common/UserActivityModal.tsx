@@ -7,7 +7,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useStore } from '../../state/store';
 import { publishedUrlVisitsApi } from '../../services/api/publishedUrlVisitsApi';
 import { PublishedUrlVisit, SafeUser } from '../../types/auth';
-import { EditIcon, TrashIcon, CloseIcon, LinkIcon, EyeIcon, EyeOffIcon, CopyIcon } from '../icons';
+import { EditIcon, TrashIcon, CloseIcon, LinkIcon } from '../icons';
 
 interface UserActivityModalProps {
   user: SafeUser;
@@ -34,16 +34,7 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({ user, canM
   const [editVisit, setEditVisit] = useState<PublishedUrlVisit | null>(null);
   const [editForm, setEditForm] = useState({ projectName: '', publishedUrl: '' });
   const [deleteVisit, setDeleteVisit] = useState<PublishedUrlVisit | null>(null);
-  const [pwVisible, setPwVisible] = useState(false);
 
-  const copyPassword = (password?: string) => {
-    if (!password) {
-      showToast('No password available to copy');
-      return;
-    }
-    navigator.clipboard?.writeText(password);
-    showToast('Password copied to clipboard');
-  };
 
   const load = () => {
     if (!currentUser) return;
@@ -129,55 +120,6 @@ export const UserActivityModal: React.FC<UserActivityModalProps> = ({ user, canM
                   {isOnline ? 'ONLINE' : 'OFFLINE'}
                 </span>
               </div>
-              {currentUser?.roleType === 'SUPER_ADMIN' && user.plainPassword && (
-                <div style={{ gridColumn: '1 / -1', marginTop: '4px' }}>
-                  <div
-                    style={{
-                      background: 'var(--sunken)',
-                      border: '1px solid var(--line)',
-                      borderRadius: 'var(--r-sm)',
-                      padding: '8px 12px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span style={{ color: 'var(--ink-3)', fontWeight: 500, fontSize: '12px' }}>Password:</span>
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: pwVisible ? '13px' : '14px',
-                          letterSpacing: pwVisible ? 'normal' : '2px',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {pwVisible ? user.plainPassword : '••••••••'}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', gap: '4px' }}>
-                      <button
-                        type="button"
-                        className="btn btn-sec"
-                        style={{ height: '24px', padding: '0 8px', fontSize: '11px' }}
-                        onClick={() => setPwVisible(!pwVisible)}
-                      >
-                        {pwVisible ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
-                        <span style={{ marginLeft: '4px' }}>{pwVisible ? 'Hide' : 'Show'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sec"
-                        style={{ height: '24px', padding: '0 8px', fontSize: '11px' }}
-                        onClick={() => copyPassword(user.plainPassword)}
-                      >
-                        <CopyIcon size={12} />
-                        <span style={{ marginLeft: '4px' }}>Copy</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 

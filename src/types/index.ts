@@ -1,4 +1,4 @@
-export type ModelStatus = 'published' | 'draft' | 'processing';
+﻿export type ModelStatus = 'published' | 'draft' | 'processing';
 
 export interface ModelItem {
   id: string;
@@ -12,6 +12,27 @@ export interface ModelItem {
   pname?: string;
   thumbnail?: string;
   customImage?: string;
+  /**
+   * The model's name in its public link, /{username}/{projectSlug}/{publicSlug}.
+   * Assigned on first publish and kept afterwards, so renaming a model does not
+   * break links that were already shared.
+   */
+  publicSlug?: string;
+}
+
+/** Something deleted from the workspace, kept for 30 days so it can be restored. */
+export interface RecycleBinEntry {
+  id: string;
+  kind: 'project' | 'model';
+  /** Where it was deleted from, which is where Restore puts it back. */
+  origin: 'projects' | 'archived';
+  deletedAt: string;
+  /** The project's details (for a model: the project it belonged to), without models. */
+  project: Omit<ProjectItem, 'models'>;
+  /** The project's models, or the one deleted model. */
+  models: ModelItem[];
+  /** Original position: the project in the project list, or the model in its project or the archive. */
+  index: number;
 }
 
 export interface ProjectPublishHistoryEntry {
@@ -45,6 +66,16 @@ export interface ProjectItem {
   canonicalUrl?: string;
   shareToWeb?: boolean;
   isPrivateRestrictOn?: boolean;
+  /**
+   * Which entries show on the published page: the 3D viewer, the "View in your
+   * room" AR button, and the wearable "Try it on" button. Any left unset count
+   * as on, so a project published before this existed looks exactly as before.
+   */
+  viewerModes?: {
+    viewer3d?: boolean;
+    arView?: boolean;
+    virtualTryOn?: boolean;
+  };
   versionHistory?: ProjectPublishHistoryEntry[];
 }
 
@@ -126,6 +157,7 @@ export interface SceneSettings {
   groundOffset?: number;
   wireframe?: boolean;
   xray?: boolean;
+  depthOfField?: boolean;
   visible?: boolean;
   saturation?: number;
   bgType?: 'transparent' | 'environment' | 'solid' | 'linear' | 'radial' | 'texture';
@@ -143,6 +175,11 @@ export interface VariantItem {
   thumbnail?: string;
   customImage?: string;
   image?: string;
+  /**
+   * A look built into the 3D file (glTF KHR_materials_variants) shown while
+   * this variant is active. Unset or null: the file's default look.
+   */
+  fileVariant?: string | null;
   // Isolated variant-specific configuration
   scene?: SceneSettings;
   sceneSettings?: SceneSettings;
@@ -171,6 +208,9 @@ export interface HotspotItem {
   imageUrl?: string;
   imageSize?: 'sm' | 'md' | 'lg';
   fontFamily?: string;
+  /** Saved camera view: when set, selecting the hotspot flies the camera here. */
+  cameraOrbit?: string;
+  cameraTarget?: string;
   fontSize?: number;
   titleFontSize?: number;
   buttonText?: string;
@@ -440,4 +480,6 @@ export interface MenuItem {
   sep?: boolean;
   label?: string;
   run?: () => void;
+  /** A custom row (e.g. a link with its own buttons) shown instead of a menu button. */
+  content?: React.ReactNode;
 }

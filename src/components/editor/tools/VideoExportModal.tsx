@@ -19,6 +19,7 @@ import {
   AnimationManager,
 } from '../../../services/animation';
 import { getOrRestoreLiveBlobUrl, isLiveBlobUrl } from '../../../services/db/modelStorage';
+import { DEFAULT_EXPOSURE } from '../../../utils/sceneDefaults';
 
 interface VideoExportModalProps {
   isOpen: boolean;
@@ -292,7 +293,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600, color: 'var(--ink, #16150F)' }}>
-                Export Video
+                Export
               </h3>
               <div style={{ fontSize: '11px', color: 'var(--ink-3, #8B857A)' }}>
                 {currentClip.name} • {clipDuration.toFixed(1)}s duration
@@ -377,7 +378,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                     camera-controls
                     touch-action="pan-y"
                     shadow-intensity={config.scene?.shadow ? String(config.scene.shadowIntensity ?? 1) : '0'}
-                    exposure={String(config.scene?.exposure ?? 1)}
+                    exposure={String(config.scene?.exposure ?? DEFAULT_EXPOSURE)}
                     environment-image={config.scene?.envId && config.scene.envId !== 'none' ? ENVS.find(e => e.id === config.scene.envId)?.img || '' : ''}
                     interaction-prompt="none"
                     style={{ width: '100%', height: '100%', outline: 'none' }}

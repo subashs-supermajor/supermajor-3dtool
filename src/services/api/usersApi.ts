@@ -1,5 +1,6 @@
 import { db } from '../db/database';
 import { hashPassword } from '../crypto/security';
+import { passwordPolicyError } from '../auth/passwordPolicy';
 import { User, SafeUser, UserStatus, RoleType } from '../../types/auth';
 
 export interface UserFilters {
@@ -11,6 +12,56 @@ export interface UserFilters {
   sortOrder?: 'asc' | 'desc';
   page?: number;
   limit?: number;
+}
+
+/** Default permission set for each built-in role type. */
+const DEFAULT_ROLE_ID: Record<RoleType, string> = {
+  SUPER_ADMIN: 'role_super_admin',
+  ADMIN: 'role_admin',
+  USER: 'role_user',
+};
+
+/** True when both users belong to the same workspace (organization). */
+export function sameOrganization(
+  a: Pick<User, 'organizationId' | 'organizationName'>,
+  b: Pick<User, 'organizationId' | 'organizationName'>
+): boolean {
+  if (a.organizationId && b.organizationId) return a.organizationId === b.organizationId;
+  // Accounts from before organizations were linked by id: match by name.
+  const an = (a.organizationName || '').trim().toLowerCase();
+  const bn = (b.organizationName || '').trim().toLowerCase();
+  return Boolean(an) && an === bn;
+}
+
+/**
+ * Whether `caller` may see and manage `target`. Super Admins manage everyone;
+ * an Admin manages only the regular users of their own workspace.
+ */
+export function canManageUser(caller: SafeUser, target: Pick<User, 'roleType' | 'organizationId' | 'organizationName'>): boolean {
+  if (caller.roleType === 'SUPER_ADMIN') return true;
+  if (caller.roleType !== 'ADMIN') return false;
+  return target.roleType === 'USER' && sameOrganization(caller, target);
+}
+
+/** Resolves the role a user should get: an explicit role id wins, else the default for the type. */
+function resolveRole(roleId: string | undefined, roleType: RoleType | undefined): { roleId: string; roleType: RoleType } {
+  if (roleId) {
+    const role = db.getRoleById(roleId);
+    if (!role) throw new Error('That role no longer exists.');
+    return { roleId: role.id, roleType: role.key };
+  }
+  const type = roleType || 'USER';
+  return { roleId: DEFAULT_ROLE_ID[type], roleType: type };
+}
+
+/** The organization's id and name, from its id (Super Admin forms pick from the list). */
+function resolveOrganization(organizationId?: string, organizationName?: string): { organizationId?: string; organizationName?: string } {
+  if (organizationId) {
+    const org = db.getOrganizations().find((o) => o.id === organizationId);
+    if (!org) throw new Error('That workspace no longer exists.');
+    return { organizationId: org.id, organizationName: org.name };
+  }
+  return { organizationName };
 }
 
 export const usersApi = {
@@ -33,8 +84,8 @@ export const usersApi = {
     let users = db.getUsers();
 
     // Scoped restriction: Admins cannot see Super Admins unless Super Admin themselves
-    if (caller.roleType === 'ADMIN') {
-      users = users.filter((u) => u.roleType !== 'SUPER_ADMIN');
+    if (caller.roleType !== 'SUPER_ADMIN') {
+      users = users.filter((u) => canManageUser(caller, u));
     }
 
     // Search filter
@@ -83,13 +134,7 @@ export const usersApi = {
     const totalPages = Math.ceil(total / limit) || 1;
     const paginated = users.slice((page - 1) * limit, page * limit);
 
-    const safeUsers = paginated.map(({ passwordHash: _, ...u }) => {
-      if (caller.roleType !== 'SUPER_ADMIN') {
-        const { plainPassword: __, ...nonSuper } = u;
-        return nonSuper;
-      }
-      return u;
-    });
+    const safeUsers = paginated.map(({ passwordHash: _, plainPassword: __, ...u }) => u);
     return { users: safeUsers, total, page, totalPages };
   },
 
@@ -101,6 +146,7 @@ export const usersApi = {
     password: string;
     roleType: RoleType;
     roleId?: string;
+    organizationId?: string;
     organizationName?: string;
     jobTitle?: string;
     country?: string;
@@ -108,10 +154,16 @@ export const usersApi = {
   }): Promise<SafeUser> {
     this.checkPermission(caller, 'create');
 
-    // Admin cannot create Super Admin
-    if (caller.roleType === 'ADMIN' && data.roleType === 'SUPER_ADMIN') {
-      throw new Error('Forbidden: Admins cannot create Super Admin accounts.');
+    const role = resolveRole(data.roleId, data.roleType);
+    let org = resolveOrganization(data.organizationId, data.organizationName);
+    if (caller.roleType !== 'SUPER_ADMIN') {
+      // Admins add regular users to their own workspace only.
+      if (role.roleType !== 'USER') throw new Error('Admins can only add regular users.');
+      org = { organizationId: caller.organizationId, organizationName: caller.organizationName };
     }
+
+    const policyError = passwordPolicyError(data.password);
+    if (policyError) throw new Error(policyError);
 
     const existing = db.getUserByEmail(data.email);
     if (existing) {
@@ -120,7 +172,6 @@ export const usersApi = {
 
     const passwordHash = await hashPassword(data.password);
     const userId = 'usr_' + Date.now();
-    const roleId = data.roleId || (data.roleType === 'SUPER_ADMIN' ? 'role_super_admin' : data.roleType === 'ADMIN' ? 'role_admin' : 'role_user');
 
     // Generate unique sanitized username derived from email prefix
     const baseUsername = data.email.split('@')[0].toLowerCase().replace(/[^a-z0-9-]/g, '') || 'user';
@@ -139,11 +190,11 @@ export const usersApi = {
       username: uniqueUsername,
       phone: data.phone?.trim(),
       passwordHash,
-      plainPassword: data.password,
-      roleId,
-      roleType: data.roleType,
-      organizationName: data.organizationName || caller.organizationName || 'Aerobar Studios',
-      jobTitle: data.jobTitle || 'Team Member',
+      roleId: role.roleId,
+      roleType: role.roleType,
+      organizationId: org.organizationId,
+      organizationName: org.organizationName || caller.organizationName,
+      jobTitle: data.jobTitle || '',
       country: data.country || 'United States',
       status: data.status || 'ACTIVE',
       emailVerified: true,
@@ -180,21 +231,34 @@ export const usersApi = {
     const target = db.getUserById(userId);
     if (!target) throw new Error('User not found.');
 
-    // Security check: Admin cannot modify Super Admin
-    if (caller.roleType === 'ADMIN' && target.roleType === 'SUPER_ADMIN') {
-      throw new Error('Forbidden: Admins cannot modify Super Admin accounts.');
+    if (!canManageUser(caller, target)) {
+      throw new Error('You can only manage users in your own workspace.');
     }
 
-    if (caller.roleType === 'ADMIN' && data.roleType === 'SUPER_ADMIN') {
-      throw new Error('Forbidden: Admins cannot escalate a user to Super Admin.');
+    // A role change always changes the permission set with it.
+    const changes: Partial<User> = { ...data };
+    if (data.roleId !== undefined || (data.roleType && data.roleType !== target.roleType)) {
+      const role = resolveRole(data.roleId, data.roleType);
+      changes.roleId = role.roleId;
+      changes.roleType = role.roleType;
+    }
+    if (data.organizationId !== undefined) {
+      Object.assign(changes, resolveOrganization(data.organizationId, data.organizationName));
+    }
+    if (caller.roleType !== 'SUPER_ADMIN') {
+      if (changes.roleType && changes.roleType !== 'USER') throw new Error('Admins can only manage regular users.');
+      delete changes.organizationId;
+      delete changes.organizationName;
+    }
+    if (caller.id === target.id && changes.roleType && changes.roleType !== target.roleType) {
+      throw new Error('You cannot change your own role.');
     }
 
     const updatedUser: User = {
       ...target,
-      ...data,
+      ...changes,
       id: target.id,
       passwordHash: target.passwordHash, // prevent direct password overwrite here
-      plainPassword: target.plainPassword,
       updatedAt: new Date().toISOString(),
     };
 
@@ -225,8 +289,8 @@ export const usersApi = {
     const target = db.getUserById(userId);
     if (!target) throw new Error('User not found.');
 
-    if (caller.roleType === 'ADMIN' && target.roleType === 'SUPER_ADMIN') {
-      throw new Error('Forbidden: Admins cannot suspend or modify Super Admins.');
+    if (!canManageUser(caller, target)) {
+      throw new Error('You can only manage users in your own workspace.');
     }
 
     if (caller.id === userId && status !== 'ACTIVE') {
@@ -269,12 +333,14 @@ export const usersApi = {
     const target = db.getUserById(userId);
     if (!target) throw new Error('User not found.');
 
-    if (caller.roleType === 'ADMIN' && target.roleType === 'SUPER_ADMIN') {
-      throw new Error('Forbidden: Admins cannot reset Super Admin passwords.');
+    if (!canManageUser(caller, target)) {
+      throw new Error('You can only manage users in your own workspace.');
     }
+    const policyError = passwordPolicyError(newPass);
+    if (policyError) throw new Error(policyError);
 
     target.passwordHash = await hashPassword(newPass);
-    target.plainPassword = newPass;
+    delete target.plainPassword;
     target.failedLoginAttempts = 0;
     target.lockedUntil = null;
     db.saveUser(target);
@@ -329,13 +395,13 @@ export const usersApi = {
   exportUsersCsv(caller: SafeUser): string {
     this.checkPermission(caller, 'export');
     let users = db.getUsers();
-    if (caller.roleType === 'ADMIN') {
-      users = users.filter((u) => u.roleType !== 'SUPER_ADMIN');
+    if (caller.roleType !== 'SUPER_ADMIN') {
+      users = users.filter((u) => canManageUser(caller, u));
     }
 
     const isSuper = caller.roleType === 'SUPER_ADMIN';
     const headers = isSuper
-      ? ['ID', 'First Name', 'Last Name', 'Email', 'Role', 'Password', 'Organization', 'Status', 'Email Verified', 'Created At']
+      ? ['ID', 'First Name', 'Last Name', 'Email', 'Role', 'Organization', 'Status', 'Email Verified', 'Created At']
       : ['ID', 'First Name', 'Last Name', 'Email', 'Role', 'Organization', 'Status', 'Email Verified', 'Created At'];
 
     const rows = users.map((u) => {
@@ -346,9 +412,6 @@ export const usersApi = {
         `"${u.email}"`,
         u.roleType,
       ];
-      if (isSuper) {
-        row.push(`"${u.plainPassword || ''}"`);
-      }
       row.push(
         `"${u.organizationName || ''}"`,
         u.status,

@@ -5,6 +5,13 @@ import { isNonModelMesh as isNonModelMeshShared } from './sceneMeshFilter';
 import { queueModelViewerRender } from './animationEngine';
 
 /**
+ * Materials are shown exactly as the model file defines them (colour,
+ * metal/roughness, transparency, glass, cut-outs…). Only settings the user
+ * changes in the editor are applied on top, and the view modes (X-ray,
+ * wireframe) restore the file's look when switched off.
+ */
+
+/**
  * Filter out non-model elements such as:
  * - shadow planes
  * - helpers
@@ -20,137 +27,20 @@ function isNonModelMesh(obj: any): boolean {
   return isNonModelMeshShared(obj);
 }
 
-/**
- * Force a Three.js material to render as a completely opaque, solid material.
- *
- * Thoroughly neutralizes all forms of transparency and transmission that can be
- * exported in GLB files (e.g. KHR_materials_transmission, KHR_materials_volume,
- * alphaMap, alphaTest, transparent=true, opacity < 1, abnormal blending modes).
- */
-export function forceOpaqueThreeMaterial(material: any, isWireframe: boolean = false) {
-  if (!material) return;
-
-  // Never modify shadow or depth materials
-  if (
-    material.isShadowMaterial ||
-    material.isMeshDepthMaterial ||
-    material.type === 'ShadowMaterial'
-  ) {
-    return;
-  }
-
-  try {
-    // 1. Transparency & Opacity
-    material.transparent = false;
-    material.opacity = 1.0;
-
-    // 2. KHR_materials_transmission neutralization
-    if ('transmission' in material) {
-      material.transmission = 0;
-    }
-    if ('transmissionMap' in material && material.transmissionMap) {
-      material.transmissionMap = null;
-    }
-
-    // 3. KHR_materials_volume & attenuation neutralization
-    if ('thickness' in material) {
-      material.thickness = 0;
-    }
-    if ('thicknessMap' in material && material.thicknessMap) {
-      material.thicknessMap = null;
-    }
-    if ('attenuationDistance' in material) {
-      material.attenuationDistance = Infinity;
-    }
-
-    // 4. Alpha testing & Alpha cutout neutralization
-    if ('alphaTest' in material) {
-      material.alphaTest = 0;
-    }
-    if ('alphaMap' in material && material.alphaMap) {
-      material.alphaMap = null;
-    }
-
-    // 5. Depth buffer participation
-    material.depthWrite = true;
-    material.depthTest = true;
-
-    // 6. Blending mode: NormalBlending (value 1 in Three.js)
-    material.blending = 1;
-
-    // 7. Wireframe mode
-    material.wireframe = isWireframe;
-
-    // 8. Flag Three.js to recompile shader / update WebGL state
-    material.needsUpdate = true;
-  } catch (err) {
-    console.warn('[materialApply] Failed to force Three.js material opaque:', err);
-  }
+/** The material's current base-colour alpha (kept when only its colour changes). */
+function currentAlpha(mat: any): number {
+  const a = mat?.pbrMetallicRoughness?.baseColorFactor?.[3];
+  return typeof a === 'number' ? a : 1.0;
 }
 
-/**
- * Force a <model-viewer> facade material to render completely solid and opaque.
- *
- * Addresses the <model-viewer> layer:
- * - setAlphaMode('OPAQUE')
- * - setAlphaCutoff(0)
- * - setTransmissionFactor(0)
- * - setThicknessFactor(0)
- * - setAttenuationDistance(Infinity)
- * - setBaseColorFactor([r, g, b, 1.0]) (forcing alpha to 1.0 while preserving original RGB)
- */
-export function forceOpaqueModelViewerMaterial(mat: any) {
-  if (!mat || mat.isLoaded === false) return;
-
-  try {
-    // 1. Force alpha mode to OPAQUE
-    if (typeof mat.setAlphaMode === 'function') {
-      mat.setAlphaMode('OPAQUE');
-    }
-
-    // 2. Clear alpha cutoff
-    if (typeof mat.setAlphaCutoff === 'function') {
-      mat.setAlphaCutoff(0);
-    }
-
-    // 3. Reset transmission factor on model-viewer facade
-    if (typeof mat.setTransmissionFactor === 'function') {
-      mat.setTransmissionFactor(0);
-    }
-
-    // 4. Reset volume thickness & attenuation
-    if (typeof mat.setThicknessFactor === 'function') {
-      mat.setThicknessFactor(0);
-    }
-    if (typeof mat.setAttenuationDistance === 'function') {
-      mat.setAttenuationDistance(Infinity);
-    }
-
-    // 5. Ensure baseColorFactor alpha is strictly 1.0
-    if (mat.isLoaded !== false && mat.pbrMetallicRoughness) {
-      const bcf = mat.pbrMetallicRoughness.baseColorFactor;
-      if (Array.isArray(bcf) && bcf.length >= 3) {
-        mat.pbrMetallicRoughness.setBaseColorFactor([
-          bcf[0] ?? 1.0,
-          bcf[1] ?? 1.0,
-          bcf[2] ?? 1.0,
-          1.0,
-        ]);
-      }
-    }
-  } catch (err) {
-    console.warn('[materialApply] Failed to force model-viewer material opaque:', err);
-  }
-}
+const isRenderOnlyMaterial = (material: any) =>
+  material.isShadowMaterial || material.isMeshDepthMaterial || material.type === 'ShadowMaterial';
 
 /**
- * Enforces opaque properties across all meshes and materials in the underlying Three.js scene.
+ * X-ray and wireframe on the Three.js scene. X-ray remembers each material's
+ * own values the first time it turns on and puts them back when it turns off.
  */
-export function enforceThreeSceneOpaque(
-  pmv: any,
-  isWireframe: boolean = false,
-  isXRay: boolean = false
-) {
+function applyViewModesToThreeScene(pmv: any, isWireframe: boolean, isXRay: boolean) {
   try {
     const scene = getThreeScene(pmv);
     if (!scene || typeof scene.traverse !== 'function') return;
@@ -163,22 +53,22 @@ export function enforceThreeSceneOpaque(
         object.renderOrder = 0;
       }
 
-      const materials = Array.isArray(object.material)
-        ? object.material
-        : [object.material];
-
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
       materials.forEach((material: any) => {
-        if (!material) return;
-
-        if (
-          material.isShadowMaterial ||
-          material.isMeshDepthMaterial ||
-          material.type === 'ShadowMaterial'
-        ) {
-          return;
-        }
+        if (!material || isRenderOnlyMaterial(material)) return;
+        const ud = material.userData || (material.userData = {});
 
         if (isXRay) {
+          if (!ud.__smBeforeXray) {
+            ud.__smBeforeXray = {
+              transparent: material.transparent,
+              opacity: material.opacity,
+              depthWrite: material.depthWrite,
+              depthTest: material.depthTest,
+              transmission: material.transmission,
+              transmissionMap: material.transmissionMap,
+            };
+          }
           // X-Ray mode: intentional semi-transparency via opacity
           material.transparent = true;
           material.opacity = 0.35;
@@ -190,36 +80,29 @@ export function enforceThreeSceneOpaque(
           }
           material.depthWrite = false;
           material.depthTest = true;
-          material.wireframe = isWireframe;
-          material.needsUpdate = true;
-        } else {
-          // Normal mode: completely solid and opaque
-          forceOpaqueThreeMaterial(material, isWireframe);
+        } else if (ud.__smBeforeXray) {
+          const before = ud.__smBeforeXray;
+          material.transparent = before.transparent;
+          material.opacity = before.opacity;
+          material.depthWrite = before.depthWrite;
+          material.depthTest = before.depthTest;
+          if ('transmission' in material) material.transmission = before.transmission;
+          if ('transmissionMap' in material) material.transmissionMap = before.transmissionMap;
+          delete ud.__smBeforeXray;
         }
+
+        material.wireframe = isWireframe;
+        material.needsUpdate = true;
       });
     });
   } catch (err) {
-    console.warn('[materialApply] enforceThreeSceneOpaque error:', err);
+    console.warn('[materialApply] view mode error:', err);
   }
 }
 
 /**
- * Normalizes all materials in a <model-viewer> and its backing Three.js scene:
- *
- * Normal mode:
- * - Alpha mode forced to OPAQUE
- * - Base color alpha forced to 1
- * - Opacity forced to 1
- * - Transparency disabled
- * - Transmission completely disabled (GLB transmission reset to 0)
- * - Clearcoat/volume/thickness transparency effects disabled
- * - Depth writing enabled
- * - Depth testing enabled
- * - Normal blending (no accidental additive or custom blending)
- * - Alpha testing disabled (alphaTest = 0)
- *
- * X-Ray mode:
- * - Model is intentionally semi-transparent (opacity = 0.35, depthWrite = false)
+ * Applies the view modes (X-ray, wireframe) to a <model-viewer>. The model's
+ * materials are otherwise left as the file defines them.
  */
 export function normalizeModelMaterials(
   pmv: any,
@@ -231,31 +114,50 @@ export function normalizeModelMaterials(
   const isXRay = !!sceneConfig?.scene?.xray;
   const isWireframe = !!sceneConfig?.scene?.wireframe;
 
-  // 1. Process <model-viewer> wrapper materials
-  if (pmv.model?.materials && Array.isArray(pmv.model.materials)) {
-    pmv.model.materials.forEach((mat: any) => {
-      if (!mat || mat.isLoaded === false) return;
+  const mats: any[] = pmv.model?.materials && Array.isArray(pmv.model.materials) ? pmv.model.materials : [];
+  const beforeXray: Map<number, string> = pmv.__smAlphaBeforeXray || (pmv.__smAlphaBeforeXray = new Map());
 
-      if (isXRay) {
-        try {
-          mat.setAlphaMode?.('BLEND');
-          mat.setTransmissionFactor?.(0);
-        } catch {}
-      } else {
-        forceOpaqueModelViewerMaterial(mat);
-      }
+  // 1. Each wrapper material's own alpha mode, read before X-ray touches the
+  //    Three.js materials (model-viewer reports it from them).
+  if (isXRay) {
+    mats.forEach((mat: any, idx: number) => {
+      if (!mat || mat.isLoaded === false || beforeXray.has(idx)) return;
+      try {
+        beforeXray.set(idx, mat.getAlphaMode?.() || 'OPAQUE');
+      } catch {}
     });
   }
 
-  // 2. Process Three.js backing scene
-  enforceThreeSceneOpaque(pmv, isWireframe, isXRay);
+  // 2. Three.js scene, so X-ray remembers the materials' own values.
+  applyViewModesToThreeScene(pmv, isWireframe, isXRay);
 
-  // 3. Mark model-viewer scene dirty for immediate repaint
+  // 3. <model-viewer> wrapper materials: X-ray blends; off again, each gets its own alpha mode back.
+  mats.forEach((mat: any, idx: number) => {
+    if (!mat || mat.isLoaded === false) return;
+    try {
+      if (isXRay) {
+        mat.setAlphaMode?.('BLEND');
+      } else if (beforeXray.has(idx)) {
+        mat.setAlphaMode?.(beforeXray.get(idx));
+        beforeXray.delete(idx);
+      }
+    } catch {}
+  });
+
+  // 4. Mark model-viewer scene dirty for immediate repaint
   queueModelViewerRender(pmv);
 
   // Keep initialMaterialsMap referenced for type compatibility
   void initialMaterialsMap;
 }
+
+/**
+ * Key for a material's original settings in the "initial materials" map: its
+ * position in the file. Names can't be used — files often give several (or
+ * all) materials the same name, e.g. "Material", and keying by name made every
+ * material get one material's transparency, texture and shine on each reset.
+ */
+export const initialMaterialKey = (index: number) => `#${index}`;
 
 /**
  * Resets all model-viewer materials back to their baseline initial values
@@ -269,8 +171,7 @@ export function resetModelMaterialsToInitial(
 
   pmv.model.materials.forEach((mat: any, idx: number) => {
     try {
-      const name = mat.name || `Material_${idx + 1}`;
-      const initial = initialMaterialsMap.get(name);
+      const initial = initialMaterialsMap.get(initialMaterialKey(idx));
       if (!initial || mat.isLoaded === false || !mat.pbrMetallicRoughness) return;
 
       if (initial.baseColorFactor) {
@@ -282,21 +183,18 @@ export function resetModelMaterialsToInitial(
         mat.pbrMetallicRoughness.baseColorTexture.setTexture(initial.texture ?? null);
       }
       mat.setAlphaMode?.(initial.alphaMode || 'OPAQUE');
-      forceOpaqueModelViewerMaterial(mat);
     } catch (err) {
       // Ignore unloaded variant materials safely
     }
   });
 
-  enforceThreeSceneOpaque(pmv, false, false);
   queueModelViewerRender(pmv);
 }
 
 /**
- * Apply PBR material settings to the model-viewer material and backing Three.js scene.
- *
- * Preserves custom color, textures, metalness, and roughness while ensuring
- * that the product remains completely solid and opaque in normal mode.
+ * Apply the user's material settings to the model-viewer material. Only the
+ * settings the user changed are applied; everything else stays as the file
+ * defines it.
  */
 export function applyPbrMaterialsToViewer(
   pmv: any,
@@ -334,23 +232,24 @@ export function applyPbrMaterialsToViewer(
     targetMats.forEach((mat: any) => {
       try {
         if (!mat || mat.isLoaded === false || !mat.pbrMetallicRoughness) return;
-        // Base Color: force alpha = 1.0 to prevent transparency
+
+        // Base colour and opacity (alpha): a new colour keeps the material's own
+        // opacity unless the user set one.
+        const alpha = mOverride.opacity !== undefined ? mOverride.opacity : currentAlpha(mat);
         if (mOverride.baseColor) {
           const hex = mOverride.baseColor.replace('#', '');
           if (hex.length === 6) {
             const r = parseInt(hex.substring(0, 2), 16) / 255;
             const g = parseInt(hex.substring(2, 4), 16) / 255;
             const b = parseInt(hex.substring(4, 6), 16) / 255;
-            mat.pbrMetallicRoughness.setBaseColorFactor([r, g, b, 1.0]);
+            mat.pbrMetallicRoughness.setBaseColorFactor([r, g, b, alpha]);
           }
-        } else if (mat.pbrMetallicRoughness.baseColorFactor) {
+        } else if (mOverride.opacity !== undefined && mat.pbrMetallicRoughness.baseColorFactor) {
           const prev = mat.pbrMetallicRoughness.baseColorFactor;
-          mat.pbrMetallicRoughness.setBaseColorFactor([
-            prev[0] ?? 1,
-            prev[1] ?? 1,
-            prev[2] ?? 1,
-            1.0,
-          ]);
+          mat.pbrMetallicRoughness.setBaseColorFactor([prev[0] ?? 1, prev[1] ?? 1, prev[2] ?? 1, alpha]);
+        }
+        if (mOverride.alphaMode) {
+          mat.setAlphaMode?.(mOverride.alphaMode);
         }
 
         // Metallic
@@ -362,9 +261,6 @@ export function applyPbrMaterialsToViewer(
         if (mOverride.roughness !== undefined) {
           mat.pbrMetallicRoughness.setRoughnessFactor(mOverride.roughness);
         }
-
-        // Force model-viewer facade opaque
-        forceOpaqueModelViewerMaterial(mat);
 
         // Texture
         if (mOverride.textureUrl) {
@@ -386,15 +282,12 @@ export function applyPbrMaterialsToViewer(
     });
   });
 
-  // Ensure underlying Three.js materials remain solid and opaque
-  enforceThreeSceneOpaque(pmv, false, false);
   queueModelViewerRender(pmv);
 }
 
 /**
- * Apply a variant color to a specific model-viewer material and backing Three.js scene.
- *
- * Guarantees that variant updates always maintain solid opacity and reset transmission.
+ * Apply a variant color to a specific model-viewer material. Only the colour
+ * changes; the material keeps its own opacity and other settings.
  */
 export function applyVariantColor(
   pmv: any,
@@ -411,31 +304,17 @@ export function applyVariantColor(
   const b = parseInt(cleanHex.substring(4, 6), 16) / 255;
 
   if (pmv.model?.materials && pmv.model.materials.length > 0) {
-    if (targetMaterialName) {
-      const mat = pmv.model.materials.find(
-        (m: any) =>
-          m.name === targetMaterialName ||
-          m.id === targetMaterialName
-      );
-
-      try {
-        if (mat?.isLoaded !== false && mat?.pbrMetallicRoughness) {
-          mat.pbrMetallicRoughness.setBaseColorFactor([r, g, b, 1.0]);
-          forceOpaqueModelViewerMaterial(mat);
-        }
-      } catch {}
-    } else if (pmv.model.materials.length === 1) {
-      const mat = pmv.model.materials[0];
-      try {
-        if (mat?.isLoaded !== false && mat?.pbrMetallicRoughness) {
-          mat.pbrMetallicRoughness.setBaseColorFactor([r, g, b, 1.0]);
-          forceOpaqueModelViewerMaterial(mat);
-        }
-      } catch {}
-    }
+    const mat = targetMaterialName
+      ? pmv.model.materials.find((m: any) => m.name === targetMaterialName || m.id === targetMaterialName)
+      : pmv.model.materials.length === 1
+        ? pmv.model.materials[0]
+        : null;
+    try {
+      if (mat?.isLoaded !== false && mat?.pbrMetallicRoughness) {
+        mat.pbrMetallicRoughness.setBaseColorFactor([r, g, b, currentAlpha(mat)]);
+      }
+    } catch {}
   }
 
-  // Force Three.js materials opaque and repaint immediately
-  enforceThreeSceneOpaque(pmv, false, false);
   queueModelViewerRender(pmv);
 }

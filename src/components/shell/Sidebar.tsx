@@ -9,12 +9,13 @@ import {
   SettingsIcon,
   ShieldIcon,
   BoxIcon,
+  TrashIcon,
   ChevronLeftIcon,
 } from '../icons';
 import { useStore } from '../../state/store';
 import { useAuth } from '../../context/AuthContext';
 
-export type MainView = 'home' | 'all' | 'archived' | 'team' | 'settings' | 'upload' | 'project';
+export type MainView = 'home' | 'all' | 'archived' | 'bin' | 'team' | 'settings' | 'profile' | 'upload' | 'project';
 
 interface SidebarProps {
   currentView: MainView;
@@ -33,7 +34,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed = false,
   onToggle,
 }) => {
-  const { org, projects, archived, teamMembers } = useStore();
+  const { org, projects, archived, teamMembers, recycleBin } = useStore();
   const { role, currentUser } = useAuth();
 
   const userDisplayName = currentUser
@@ -59,10 +60,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <h2 title={userDisplayName} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {userDisplayName}
         </h2>
-        <div className="p">Studio workspace</div>
+        <div className="p" title={org.name || 'Studio workspace'} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {org.name || 'Studio workspace'}
+        </div>
       </div>
 
-      <div className="side-n">
+      <nav className="side-n" aria-label="Workspace">
         {collapsed && (
           <Link
             to={getDashboardPath()}
@@ -74,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
         <button
           className={`sn ${currentView === 'home' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'home' && !selectedProjectId ? 'page' : undefined}
           onClick={() => onNavigate('home', null)}
           title="Home"
         >
@@ -83,6 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           className={`sn ${currentView === 'all' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'all' && !selectedProjectId ? 'page' : undefined}
           onClick={() => onNavigate('all', null)}
           title="All models"
         >
@@ -93,12 +98,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           className={`sn ${currentView === 'archived' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'archived' && !selectedProjectId ? 'page' : undefined}
           onClick={() => onNavigate('archived', null)}
           title="Archived"
         >
           <ArchiveIcon size={15} />
           <span>Archived</span>
           <span className="ct">{archived.length}</span>
+        </button>
+
+        <button
+          className={`sn ${currentView === 'bin' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'bin' && !selectedProjectId ? 'page' : undefined}
+          onClick={() => onNavigate('bin', null)}
+          title="Recycle bin"
+        >
+          <TrashIcon size={15} />
+          <span>Recycle bin</span>
+          <span className="ct">{recycleBin.length}</span>
         </button>
 
         <div style={{ height: '8px' }} />
@@ -110,6 +127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           className={`sn ${currentView === 'team' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'team' && !selectedProjectId ? 'page' : undefined}
           onClick={() => onNavigate('team', null)}
           title="Team members"
         >
@@ -118,22 +136,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="ct">{teamMembers.length}</span>
         </button>
 
-        <Link to="/profile" className="sn" title="Profile & Security">
+        <button
+          className={`sn ${currentView === 'profile' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'profile' && !selectedProjectId ? 'page' : undefined}
+          onClick={() => onNavigate('profile', null)}
+          title="Profile & Security"
+        >
           <ShieldIcon size={15} />
           <span>Profile &amp; Security</span>
-        </Link>
+        </button>
 
         <button
           className={`sn ${currentView === 'settings' && !selectedProjectId ? 'on' : ''}`}
+          aria-current={currentView === 'settings' && !selectedProjectId ? 'page' : undefined}
           onClick={() => onNavigate('settings', null)}
           title="Settings"
         >
           <SettingsIcon size={15} />
           <span>Settings</span>
         </button>
-      </div>
-
-
+      </nav>
     </aside>
   );
 };

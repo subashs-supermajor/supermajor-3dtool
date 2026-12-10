@@ -4,6 +4,7 @@ import { HistoryIcon, PlusIcon, RotateCcwIcon, CheckCircleIcon, TrashIcon } from
 import { useStore } from '../../../state/store';
 import { useAuth } from '../../../context/AuthContext';
 import { computeConfigChangeSummary } from '../../../utils/versionDiff';
+import { snapshotCfg, MAX_VERSIONS } from '../../../utils/versionSnapshot';
 
 interface VersionHistoryInspectorProps {
   config: SceneConfig;
@@ -66,12 +67,12 @@ export const VersionHistoryInspector: React.FC<VersionHistoryInspectorProps> = (
       description: snapshotDescription.trim() || undefined,
       type: 'manual',
       changeSummary: computedSummary,
-      cfg: JSON.parse(JSON.stringify(config)),
+      cfg: snapshotCfg(config),
     };
 
     onUpdateConfig((c) => ({
       ...c,
-      versions: [newSnapshot, ...(c.versions || [])],
+      versions: [newSnapshot, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
     }));
 
     setSnapshotName('');
@@ -101,13 +102,13 @@ export const VersionHistoryInspector: React.FC<VersionHistoryInspectorProps> = (
       description: 'Automatic safety checkpoint created before version restore',
       type: 'restore',
       changeSummary: ['Safety checkpoint before rollback'],
-      cfg: JSON.parse(JSON.stringify(config)),
+      cfg: snapshotCfg(config),
     };
 
     // 2. Restore the version's config while preserving all version history + safety backup
     onUpdateConfig((c) => ({
       ...snapshot.cfg,
-      versions: [safetyBackup, ...(c.versions || [])],
+      versions: [safetyBackup, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
     }));
 
     // If currently previewing this version, exit preview mode
@@ -137,12 +138,12 @@ export const VersionHistoryInspector: React.FC<VersionHistoryInspectorProps> = (
       name: `${snapshot.name || snapshot.note} (Copy)`,
       note: `${snapshot.name || snapshot.note} (Copy)`,
       type: 'manual',
-      cfg: JSON.parse(JSON.stringify(snapshot.cfg)),
+      cfg: snapshotCfg(snapshot.cfg),
     };
 
     onUpdateConfig((c) => ({
       ...c,
-      versions: [duplicateSnapshot, ...(c.versions || [])],
+      versions: [duplicateSnapshot, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
     }));
 
     setOpenMenuId(null);

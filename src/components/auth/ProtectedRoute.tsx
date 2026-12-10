@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { RoleType, PermissionCategory, PermissionAction } from '../../types/auth';
 import { getPostAuthRedirect } from '../../utils/authRedirect';
+import { mfaSetupRequired, MFA_SETUP_PATH } from '../../services/auth/mfaPolicy';
 
 export const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, role } = useAuth();
@@ -19,11 +20,15 @@ export const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children 
 };
 
 export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, currentUser } = useAuth();
   const location = useLocation();
 
   if (!isAuthenticated) {
     return <Navigate to={`/login?returnUrl=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+
+  if (location.pathname !== '/profile' && mfaSetupRequired(currentUser)) {
+    return <Navigate to={MFA_SETUP_PATH} replace />;
   }
 
   return <>{children}</>;
@@ -33,11 +38,15 @@ export const RoleRoute: React.FC<{
   allowedRoles: RoleType[];
   children: React.ReactNode;
 }> = ({ allowedRoles, children }) => {
-  const { isAuthenticated, role } = useAuth();
+  const { isAuthenticated, role, currentUser } = useAuth();
   const location = useLocation();
 
   if (!isAuthenticated) {
     return <Navigate to={`/login?returnUrl=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+
+  if (location.pathname !== '/profile' && mfaSetupRequired(currentUser)) {
+    return <Navigate to={MFA_SETUP_PATH} replace />;
   }
 
   if (!role || !allowedRoles.includes(role)) {

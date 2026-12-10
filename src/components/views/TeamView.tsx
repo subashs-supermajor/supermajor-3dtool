@@ -5,12 +5,14 @@ import { db } from '../../services/db/database';
 import { WorkspaceInvitation } from '../../types/invitation';
 import { InviteMemberModal } from '../modals/InviteMemberModal';
 import { WorkspaceInvitationsCard } from '../common/WorkspaceInvitationsCard';
+import { ConfirmDeleteModal } from '../modals/ConfirmDeleteModal';
 import { UsersIcon, PlusIcon, CloseIcon } from '../icons';
 
 export const TeamView: React.FC = () => {
   const { org, teamMembers, removeTeamMember, cancelTeamInvitation, showToast } = useStore();
   const { currentUser } = useAuth();
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [memberToRemove, setMemberToRemove] = useState<(typeof teamMembers)[number] | null>(null);
   const [pendingInvitations, setPendingInvitations] = useState<WorkspaceInvitation[]>([]);
 
   const loadPendingInvitations = useCallback(() => {
@@ -262,7 +264,7 @@ export const TeamView: React.FC = () => {
                     Active
                   </span>
                   <button
-                    onClick={() => removeTeamMember(m.id)}
+                    onClick={() => setMemberToRemove(m)}
                     style={{
                       background: 'none',
                       border: 'none',
@@ -289,6 +291,23 @@ export const TeamView: React.FC = () => {
       <div className="note" style={{ marginTop: '24px' }}>
         Invitees will receive an invitation on their dashboard and must accept before becoming active team members.
       </div>
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(memberToRemove)}
+        title="Remove team member"
+        itemName={memberToRemove?.name || ''}
+        confirmLabel="Remove member"
+        message={
+          <>
+            <strong style={{ color: 'var(--ink)' }}>{memberToRemove?.name}</strong> ({memberToRemove?.email}) will lose access to{' '}
+            <b>{org.name}</b>. You can invite them again later.
+          </>
+        }
+        onClose={() => setMemberToRemove(null)}
+        onConfirm={() => {
+          if (memberToRemove) removeTeamMember(memberToRemove.id);
+        }}
+      />
 
       <InviteMemberModal
         isOpen={inviteOpen}

@@ -533,10 +533,22 @@ export function applyModelExplode(modelViewer: any, explodePercent: number) {
     }
   }
 
-  // Request render frame update in <model-viewer>
-  if (typeof modelViewer.jumpCameraToGoal === 'function') {
-    modelViewer.jumpCameraToGoal();
-  } else if (typeof modelViewer.requestUpdate === 'function') {
-    modelViewer.requestUpdate();
+  scene.updateMatrixWorld?.(true);
+
+  // Queue a render frame in <model-viewer> without snapping the camera
+  try {
+    const sym = Object.getOwnPropertySymbols(modelViewer).find((s) => s.description === 'scene');
+    const ms = sym ? modelViewer[sym] : null;
+    if (ms && typeof ms.queueRender === 'function') {
+      ms.queueRender();
+    } else if (ms) {
+      ms.isDirty = true;
+    } else if (typeof modelViewer.requestUpdate === 'function') {
+      modelViewer.requestUpdate();
+    }
+  } catch {
+    if (typeof modelViewer.requestUpdate === 'function') {
+      modelViewer.requestUpdate();
+    }
   }
 }

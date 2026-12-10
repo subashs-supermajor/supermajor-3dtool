@@ -141,7 +141,8 @@
   right: 11%;
   bottom: 12%;
   height: 15%;
-  border: 1px solid var(--pubp-line);
+  /* Its own colour, not the page's line colour, so a background change can't hide it. */
+  border: 1.5px solid var(--pubp-ground-ring, #111111);
   border-radius: 50%;
   background: radial-gradient(closest-side, rgba(0, 0, 0, 0.035), transparent);
   pointer-events: none;
@@ -225,6 +226,19 @@
 
 .pubp-cta:active {
   transform: scale(0.985);
+}
+
+/* "View in your room" and "Try it on" stacked; each shows only when switched on. */
+.pubp-ctas {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pubp-cta--secondary {
+  background: transparent;
+  color: var(--pubp-ink);
+  box-shadow: inset 0 0 0 1.5px var(--pubp-ink);
 }
 
 .pubp-cta:disabled {
@@ -333,7 +347,8 @@
     justify-content: flex-start;
   }
 
-  .pubp-cta {
+  .pubp-cta,
+  .pubp-ctas {
     grid-area: cta;
     max-width: 440px;
   }
@@ -376,6 +391,16 @@
   min-height: 0;
   background: transparent;
   pointer-events: auto;
+}
+
+/* Phones: covers and blurs the whole page (title, buttons…) until the model is shown. */
+.pubp-loading-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: rgba(244, 243, 239, 0.62);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 .pubp-loading__spinner {

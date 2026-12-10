@@ -12,6 +12,7 @@ const UA = {
   samsungAndroid: 'Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36',
   firefoxAndroid: 'Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0',
   whatsappAndroid: 'Mozilla/5.0 (Linux; Android 13; Pixel 6 Build/TQ3A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36',
+  googleAppAndroid: 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36 GSA/15.25.33.29.arm64',
   desktopChrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
 };
 
@@ -32,8 +33,8 @@ test('iPhone Chrome, Firefox, Instagram and bare web views must switch to Safari
   assert.equal(getArBrowserHelp(UA.chromeIphone).browser, 'Chrome');
 });
 
-test('Chrome and Samsung Internet on Android are fine', () => {
-  for (const ua of [UA.chromeAndroid, UA.samsungAndroid]) {
+test('Chrome, Samsung Internet and the Google app on Android are fine', () => {
+  for (const ua of [UA.chromeAndroid, UA.samsungAndroid, UA.googleAppAndroid]) {
     const h = getArBrowserHelp(ua);
     assert.equal(h.platform, 'android');
     assert.equal(h.needsDifferentBrowser, false, ua);

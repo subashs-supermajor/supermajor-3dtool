@@ -1,7 +1,30 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { ProjectItem } from '../../types';
 import { useStore } from '../../state/store';
-import { copyToClipboard } from '../../utils/clipboard';
+import { copyToClipboard as baseCopyToClipboard } from '../../utils/clipboard';
+
+// Clipboard API can be blocked (embedded frames, non-secure pages): fall back
+// to a hidden textarea + execCommand so Copy never silently fails.
+const copyToClipboard = async (text: string): Promise<boolean> => {
+  try {
+    if (await baseCopyToClipboard(text)) return true;
+  } catch {
+    /* fall through */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+};
 
 interface SharePopoverProps {
   isOpen: boolean;
@@ -16,7 +39,13 @@ interface SharePopoverProps {
   onUpdateAllChanges: () => void;
   isShareToWeb: boolean;
   isPrivateRestrictOn?: boolean;
+  /** Which entries show on the published page; any left out count as on. */
+  viewerModes?: { viewer3d?: boolean; arView?: boolean; virtualTryOn?: boolean };
+  onToggleViewerMode?: (key: 'viewer3d' | 'arView' | 'virtualTryOn', enabled: boolean) => void;
 }
+
+/** Virtual Try On is hidden while another developer builds it. Set to true to show its switch again. */
+const SHOW_VIRTUAL_TRY_ON = false;
 
 export const SharePopover: React.FC<SharePopoverProps> = ({
   isOpen,
@@ -31,10 +60,15 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
   onUpdateAllChanges,
   isShareToWeb,
   isPrivateRestrictOn: propIsPrivateRestrictOn,
+  viewerModes,
+  onToggleViewerMode,
 }) => {
   const popoverRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
   const [coords, setCoords] = useState<{ x: number; y: number }>({ x: -9999, y: -9999 });
-  const [isMoreOptionsOpen, setIsMoreOptionsOpen] = useState(true);
+  const [isMoreOptionsOpen, setIsMoreOptionsOpen] = useState(false);
+  // 3D Viewer / AR View / Virtual Try On switches sit in one collapsible list.
+  const [isViewerOptionsOpen, setIsViewerOptionsOpen] = useState(false);
   const [isPrivateRestrictOn, setIsPrivateRestrictOn] = useState<boolean>(
     propIsPrivateRestrictOn !== undefined
       ? propIsPrivateRestrictOn
@@ -53,7 +87,7 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
   }, [propIsPrivateRestrictOn, project.isPrivateRestrictOn]);
 
   // Position popover below anchorEl aligned to right
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen || !anchorEl || !popoverRef.current) return;
 
     const r = anchorEl.getBoundingClientRect();
@@ -69,7 +103,22 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
     if (y < 12) y = 12;
 
     setCoords({ x, y });
-  }, [isOpen, anchorEl, isShareToWeb, isMoreOptionsOpen]);
+  }, [isOpen, anchorEl, isShareToWeb, isMoreOptionsOpen, isViewerOptionsOpen]);
+
+  // Move focus into the popover when it opens and back to the Share button on close.
+  useEffect(() => {
+    if (isOpen) {
+      wasOpenRef.current = true;
+      const t = setTimeout(() => {
+        popoverRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
+      }, 0);
+      return () => clearTimeout(t);
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      anchorEl?.focus?.();
+    }
+  }, [isOpen, anchorEl]);
 
   // Click outside & Escape handling
   useEffect(() => {
@@ -140,7 +189,11 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
   const handleCopyLink = async () => {
     const success = await copyToClipboard(resolvedPublicUrl);
     if (success) {
-      showToast('Link copied to clipboard');
+      showToast(
+        (project as any).publishStatus === 'failed'
+          ? 'Link copied, but the last upload failed. Press Update all changes first.'
+          : 'Link copied to clipboard'
+      );
       triggerCopyFeedback('link');
     } else {
       showToast('Failed to copy link');
@@ -174,7 +227,7 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
     const embedUrl = getEmbedUrl();
     const success = await copyToClipboard(embedUrl);
     if (success) {
-      showToast('Framer link copied to clipboard');
+      showToast('Copied. In Framer, add an Embed component and paste the link.');
       triggerCopyFeedback('framer');
     } else {
       showToast('Failed to copy Framer link');
@@ -185,7 +238,7 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
     const embedUrl = getEmbedUrl();
     const success = await copyToClipboard(embedUrl);
     if (success) {
-      showToast('Figma link copied to clipboard');
+      showToast('Copied. In Figma, paste the link into an embed or a web-embed plugin.');
       triggerCopyFeedback('figma');
     } else {
       showToast('Failed to copy Figma link');
@@ -195,6 +248,9 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
   return (
     <div
       ref={popoverRef}
+      role="dialog"
+      aria-label="Share"
+      className="share-pop"
       style={{
         position: 'fixed',
         left: `${coords.x}px`,
@@ -212,6 +268,7 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
       }}
       onClick={(e) => e.stopPropagation()}
     >
+      <style>{`.share-pop button:focus-visible,.share-pop [role=button]:focus-visible{outline:2px solid #C05621;outline-offset:2px}.share-pop button:disabled{cursor:not-allowed}`}</style>
       {/* Row 1: Share to Web Header & Primary Toggle */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -234,7 +291,12 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
           type="button"
           role="switch"
           aria-checked={isShareToWeb}
-          onClick={() => onToggleShareToWeb(!isShareToWeb)}
+          aria-label="Share to Web"
+          disabled={isPublishing}
+          onClick={() => {
+            if (isPublishing) return;
+            onToggleShareToWeb(!isShareToWeb);
+          }}
           style={{
             position: 'relative',
             width: '36px',
@@ -242,7 +304,8 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
             borderRadius: '9999px',
             backgroundColor: isShareToWeb ? '#C05621' : '#d1d5db',
             border: 'none',
-            cursor: 'pointer',
+            cursor: isPublishing ? 'wait' : 'pointer',
+            opacity: isPublishing ? 0.7 : 1,
             padding: 0,
             outline: 'none',
             flexShrink: 0,
@@ -270,6 +333,161 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
       {/* When Share to Web is ON -> Display Image 4 Content */}
       {isShareToWeb && (
         <div style={{ marginTop: '16px' }}>
+          {/* What's visible on the published page: each one can be switched on
+              or off independently. Whichever are on is what visitors see. */}
+          <div style={{ paddingBottom: '14px', marginBottom: '14px', borderBottom: '1px solid #f3f4f6' }}>
+            <button
+              type="button"
+              onClick={() => setIsViewerOptionsOpen((o) => !o)}
+              aria-expanded={isViewerOptionsOpen}
+              aria-controls="share-viewer-options"
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                <span style={{ fontSize: '11px', fontWeight: 600, color: '#111827', lineHeight: 1.2 }}>
+                  What visitors can use
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    color: '#6b7280',
+                    marginTop: '2px',
+                    lineHeight: 1.2,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {[
+                    viewerModes?.viewer3d !== false && '3D Viewer',
+                    viewerModes?.arView !== false && 'AR View',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </span>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#635a4b"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                style={{
+                  flexShrink: 0,
+                  transform: isViewerOptionsOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 0.2s ease',
+                }}
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+            {isViewerOptionsOpen && (
+            <div id="share-viewer-options" style={{ marginTop: '12px' }}>
+            {/* All the switches sit side by side in one row. */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px 18px' }}>
+            {(
+              [
+                { key: 'viewer3d' as const, label: '3D Viewer', desc: '' },
+                { key: 'arView' as const, label: 'AR View', desc: '' },
+                { key: 'virtualTryOn' as const, label: 'Virtual Try On', desc: '"Try it on" camera placement' },
+              ].filter((r) => SHOW_VIRTUAL_TRY_ON || r.key !== 'virtualTryOn')
+            ).map((row, idx, arr) => {
+              const on = viewerModes?.[row.key] !== false;
+              return (
+                <div
+                  key={row.key}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flex: '1 1 140px',
+                    minWidth: 0,
+                  }}
+                >
+                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingRight: '10px' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 500, color: '#111827', lineHeight: 1.2 }}>
+                      {row.label}
+                    </span>
+                    {row.desc && (
+                      <span style={{ fontSize: '10px', color: '#6b7280', marginTop: '2px', lineHeight: 1.2 }}>
+                        {row.desc}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    aria-label={row.label}
+                    aria-disabled={on && !arr.some((r) => r.key !== row.key && viewerModes?.[r.key] !== false)}
+                    title={
+                      on && !arr.some((r) => r.key !== row.key && viewerModes?.[r.key] !== false)
+                        ? 'At least one option must stay on'
+                        : undefined
+                    }
+                    onClick={() => {
+                      const othersOn = arr.some((r) => r.key !== row.key && (viewerModes?.[r.key] !== false));
+                      if (on && !othersOn) {
+                        showToast('At least one of 3D Viewer or AR View must stay on.');
+                        return;
+                      }
+                      onToggleViewerMode?.(row.key, !on);
+                    }}
+                    style={{
+                      position: 'relative',
+                      width: '35px',
+                      height: '18px',
+                      borderRadius: '9999px',
+                      backgroundColor: on ? '#C05621' : '#d1d5db',
+                      border: 'none',
+                      cursor: 'pointer',
+                      padding: 0,
+                      outline: 'none',
+                      flexShrink: 0,
+                      transition: 'background-color 0.2s ease',
+                    }}
+                  >
+                    <span
+                      style={{
+                        position: 'absolute',
+                        top: '2px',
+                        left: '2px',
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '50%',
+                        backgroundColor: '#ffffff',
+                        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.25)',
+                        transform: on ? 'translateX(17px)' : 'translateX(0px)',
+                        transition: 'transform 0.2s ease',
+                      }}
+                    />
+                  </button>
+                </div>
+              );
+            })}
+            </div>
+            <p style={{ margin: '12px 0 0', fontSize: '10px', color: '#6b7280', lineHeight: 1.4 }}>
+              Explore 3D models with AR and virtual try-on.
+            </p>
+            </div>
+            )}
+          </div>
+
           {/* Row 2: Private link - restrict access */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             {/* <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -386,7 +604,16 @@ export const SharePopover: React.FC<SharePopoverProps> = ({
 
           {/* Row 4: More sharing options Toggle Header */}
           <div
+            role="button"
+            tabIndex={0}
+            aria-expanded={isMoreOptionsOpen}
             onClick={() => setIsMoreOptionsOpen(!isMoreOptionsOpen)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsMoreOptionsOpen((o) => !o);
+              }
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',

@@ -18,7 +18,7 @@ function ensureRectUniforms() {
 const CUSTOM_LIGHTS_GROUP_NAME = '__custom_lights_group__';
 
 /**
- * Synchronizes Three.js point, spot, directional, and rectangle lights
+ * Synchronizes Three.js point, spot, directional, and area lights
  * with the active model-viewer Three.js scene so they are physically applied to the model.
  */
 export function applyCustomLightsToScene(

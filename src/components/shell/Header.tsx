@@ -1,8 +1,9 @@
 import React from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { SearchIcon, UploadIcon, PlusIcon, LogOutIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons';
 import { MainView } from './Sidebar';
 import { useStore } from '../../state/store';
+import { UserBadge } from '../common/UserBadge';
 import { useAuth } from '../../context/AuthContext';
 
 interface HeaderProps {
@@ -36,13 +37,6 @@ export const Header: React.FC<HeaderProps> = ({
   const userDisplayName = currentUser
     ? `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || currentUser.username || currentUser.email?.split('@')[0] || 'User'
     : 'User';
-
-  const initials = currentUser
-    ? (currentUser.firstName && currentUser.lastName
-        ? `${currentUser.firstName[0]}${currentUser.lastName[0]}`
-        : (currentUser.firstName || currentUser.username || currentUser.email || 'U').slice(0, 2)
-      ).toUpperCase()
-    : 'U';
 
   const handleLogout = async () => {
     await logout();
@@ -79,10 +73,14 @@ export const Header: React.FC<HeaderProps> = ({
         return <b>All models</b>;
       case 'archived':
         return <b>Archived</b>;
+      case 'bin':
+        return <b>Recycle bin</b>;
       case 'team':
         return <b>Team members</b>;
       case 'settings':
         return <b>Settings</b>;
+      case 'profile':
+        return <b>Profile &amp; Security</b>;
       case 'upload':
         return (
           <>
@@ -143,7 +141,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       <button className="btn btn-sec" onClick={onOpenUpload}>
         <UploadIcon size={14} />
-        <span>Upload 3D file</span>
+        <span>Upload</span>
       </button>
 
       <button className="btn btn-pri" onClick={onOpenNewProject}>
@@ -151,24 +149,7 @@ export const Header: React.FC<HeaderProps> = ({
         <span>New project</span>
       </button>
 
-      <Link
-        to="/profile"
-        className="user-profile-menu-btn"
-        title={`${userDisplayName} — Profile & Security`}
-        style={{
-          textDecoration: 'none',
-          color: 'inherit',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          padding: '2px 4px',
-          borderRadius: 'var(--r-sm)',
-        }}
-      >
-        <div className="user-avatar-circle" style={{ flexShrink: 0 }}>
-          {initials}
-        </div>
-      </Link>
+      <UserBadge onClick={() => onNavigate('profile', null)} title={`${userDisplayName} — Profile & Security`} />
 
       <button
         className="btn btn-sec"

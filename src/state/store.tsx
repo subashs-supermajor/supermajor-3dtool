@@ -1,10 +1,16 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { ProjectItem, ModelItem, OrgInfo, TeamMember, ActivityItem, EnvPreset, SceneConfig, PublishStatus, LightItem, SavedView, SceneAnimationConfig } from '../types';
+﻿import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { ProjectItem, ModelItem, RecycleBinEntry, OrgInfo, TeamMember, ActivityItem, EnvPreset, SceneConfig, PublishStatus, LightItem, SavedView, SceneAnimationConfig } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { getModelFile, deleteModelFile, registerLiveBlob, saveJSONRecord, getJSONRecord } from '../services/db/modelStorage';
 import { db } from '../services/db/database';
-import { createDefaultVectaryClip } from '../utils/animationEngine';
+import { workspaceSettingsApi, PLATFORM_SPEC_ID } from '../services/api/workspaceSettingsApi';
+import { modelFileKeys, ensureModelFiles } from '../services/db/recycleFiles';
+import { createDefaultVectaryClip } from '../utils/defaultAnimationClip';
 import { deepClone, ensureVariantSettings, cloneDefaultVariantSettings } from '../utils/variantIsolation';
+import { isProjectLive } from '../utils/publishState';
+import { compactVersionHistory } from '../utils/versionSnapshot';
+import { DEFAULT_EXPOSURE } from '../utils/sceneDefaults';
+import { UnsupportedFormatModal } from '../components/modals/UnsupportedFormatModal';
 
 export const GLTF_MODELS_BASE = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/';
 
@@ -146,7 +152,7 @@ export const ENVS: EnvPreset[] = [
  */
 export const RECOMMENDED_SCENE_LOOK = {
   envId: DEFAULT_ENV_ID,
-  exposure: 1,
+  exposure: DEFAULT_EXPOSURE, // 2.00 real, shown as 1.00 in the panels
   shadow: true,
   shadowIntensity: 0.85,
   softness: 0.8,
@@ -239,7 +245,10 @@ export function getDefaultSceneConfig(modelSrc?: string, modelName?: string, mb?
     variants: [
       {
         id: 'c1',
-        label: 'Default',
+        label:
+          modelSrc && modelName && modelName !== 'Untitled' && modelName !== 'Untitled Model'
+            ? modelName
+            : 'Default',
         hex: '#E8E3D7',
         src: modelSrc,
         fileName: modelName ? `${modelName}.glb` : undefined,
@@ -277,7 +286,8 @@ const createDefaultProjects = (): ProjectItem[] => {
 
 const sanitizeModelConfig = (cfg?: SceneConfig): SceneConfig | undefined => {
   if (!cfg) return cfg;
-  let nextCfg = ensureVariantSettings(cfg);
+  // Repair history saved by older builds (snapshots nested inside snapshots).
+  let nextCfg = ensureVariantSettings(compactVersionHistory(cfg));
   if (!nextCfg.scene?.limits || nextCfg.scene.limits === 'horizon') {
     nextCfg.scene = { ...nextCfg.scene, limits: 'free' as const };
   }
@@ -314,6 +324,8 @@ interface StoreContextType {
   archived: ModelItem[];
   activity: ActivityItem[];
   budgets: Record<string, number>;
+  maxUploadMb: number;
+  setMaxUploadMb: (mb: number) => void;
   teamMembers: TeamMember[];
   inviteTeamMember: (name: string, email: string, role: string) => void;
   removeTeamMember: (id: string) => void;
@@ -325,11 +337,21 @@ interface StoreContextType {
   setNotificationPromptOpen: (open: boolean) => void;
   toastMessage: string | null;
   showToast: (msg: string) => void;
+  unsupportedModalFile: string | null;
+  showUnsupportedModal: (fileName: string, projectColor?: string) => void;
+  closeUnsupportedModal: () => void;
+  importUnit: string;
+  setImportUnit: (unit: string) => void;
   addBudget: (cat: string, limit: number) => void;
   createProject: (name?: string, desc?: string, cat?: string, src?: string, mb?: number) => { projectId: string; modelId: string };
   renameProject: (projectId: string, newName: string) => void;
   updateProjectCategory: (projectId: string, cat: string) => void;
   deleteProject: (projectId: string) => void;
+  deleteProjects: (projectIds: string[]) => void;
+  recycleBin: RecycleBinEntry[];
+  moveModelToBin: (modelId: string) => void;
+  restoreFromBin: (entryId: string, options?: { withProject?: boolean }) => Promise<void>;
+  deleteFromBinForever: (entryIds: string[]) => void;
   archiveProject: (projectId: string) => void;
   /** Bring an archived project back with all its models and settings. */
   restoreProject: (projectId: string) => void;
@@ -343,7 +365,7 @@ interface StoreContextType {
   duplicateModel: (modelId: string) => void;
   archiveModel: (modelId: string) => void;
   restoreModel: (modelId: string, targetProjectId?: string) => void;
-  deleteModelPermanently: (modelId: string) => void;
+  deleteModelPermanently: (modelId: string, options?: { silent?: boolean }) => void;
   publishModel: (modelId: string) => void;
   publishProject: (
     projectId: string,
@@ -363,11 +385,21 @@ interface StoreContextType {
   updateProjectPublishStatus: (projectId: string, status: PublishStatus) => void;
   setProjectShareToWeb: (projectId: string, enabled: boolean) => void;
   setProjectPrivateRestrict: (projectId: string, enabled: boolean) => void;
+  setProjectViewerModes: (
+    projectId: string,
+    modes: { viewer3d?: boolean; arView?: boolean; virtualTryOn?: boolean }
+  ) => void;
 }
 
 const DEFAULT_TEAM_MEMBERS: TeamMember[] = [];
 
 const MEMBER_COLORS = ['#2C55E8', '#7A4DD6', '#27AE60', '#D2622F', '#C99A18', '#E74C3C', '#008080'];
+
+/** Days a deleted project or model stays in the Recycle bin before it is removed for good. */
+export const RECYCLE_BIN_DAYS = 30;
+
+/** Upload size limit until a workspace sets its own in Settings. */
+export const DEFAULT_MAX_UPLOAD_MB = 25;
 
 const StoreContext = createContext<StoreContextType | null>(null);
 
@@ -469,8 +501,104 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [notificationPromptOpen, setNotificationPromptOpen] = useState<boolean>(false);
 
-  const [budgets, setBudgets] = useState<Record<string, number>>(INITIAL_BUDGETS);
+  // Triangle budgets and the upload size limit come from Settings, kept per
+  // account in this browser and loaded from the saved workspace settings.
+  const readSavedBudgets = (): Record<string, number> => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(prefix + 'budgets') || 'null');
+      return saved && typeof saved === 'object' ? { ...INITIAL_BUDGETS, ...saved } : INITIAL_BUDGETS;
+    } catch {
+      return INITIAL_BUDGETS;
+    }
+  };
+  const readSavedMaxUpload = (): number => {
+    const n = Number(localStorage.getItem(prefix + 'max_upload_mb'));
+    return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_UPLOAD_MB;
+  };
+  const [budgets, setBudgets] = useState<Record<string, number>>(readSavedBudgets);
+  const [maxUploadMb, setMaxUploadMbState] = useState<number>(readSavedMaxUpload);
+  const setMaxUploadMb = (mb: number) => {
+    if (!Number.isFinite(mb) || mb <= 0) return;
+    setMaxUploadMbState(mb);
+    try {
+      localStorage.setItem(prefix + 'max_upload_mb', String(mb));
+    } catch { }
+  };
+
+  useEffect(() => {
+    setBudgets(readSavedBudgets());
+    setMaxUploadMbState(readSavedMaxUpload());
+    let cancelled = false;
+    // Triangle budgets and the max file size are one set for everybody, set by
+    // admins (Settings → 3D Spec Rules), so every account loads the shared rules.
+    const loadSpecRules = () => {
+      workspaceSettingsApi
+        .getSettings(PLATFORM_SPEC_ID)
+        .then((s) => {
+          if (cancelled || !s) return;
+          if (s.budgets && Object.keys(s.budgets).length > 0) {
+            const next = { ...readSavedBudgets(), ...s.budgets };
+            setBudgets(next);
+            try {
+              localStorage.setItem(prefix + 'budgets', JSON.stringify(next));
+            } catch { }
+          }
+          if (s.maxFileSize > 0) {
+            setMaxUploadMbState(s.maxFileSize);
+            try {
+              localStorage.setItem(prefix + 'max_upload_mb', String(s.maxFileSize));
+            } catch { }
+          }
+        })
+        .catch(() => { });
+    };
+    loadSpecRules();
+    // Pick up an admin's change when the tab is used again, without signing out.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') loadSpecRules();
+    };
+    window.addEventListener('focus', loadSpecRules);
+    document.addEventListener('visibilitychange', onVisible);
+    // A rules save the server didn't take (it was down) is sent again until it
+    // does. Nothing is sent when nothing is waiting.
+    const retryPending = window.setInterval(() => {
+      void workspaceSettingsApi.flushPending(PLATFORM_SPEC_ID);
+    }, 15000);
+    // The workspace name stays per account.
+    workspaceSettingsApi
+      .getSettings(userKey)
+      .then((s) => {
+        if (cancelled || !s) return;
+        if (s.workspaceName && s.workspaceName.trim()) {
+          setOrg(prev => (prev.name === s.workspaceName ? prev : { ...prev, name: s.workspaceName }));
+        }
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', loadSpecRules);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(retryPending);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefix]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [unsupportedModalFile, setUnsupportedModalFile] = useState<string | null>(null);
+  const [unsupportedModalColor, setUnsupportedModalColor] = useState<string | undefined>(undefined);
+  const [importUnit, setImportUnitState] = useState<string>(() => {
+    try {
+      return localStorage.getItem('sm_import_unit') || 'Centimeters';
+    } catch {
+      return 'Centimeters';
+    }
+  });
+
+  const setImportUnit = useCallback((unit: string) => {
+    setImportUnitState(unit);
+    try {
+      localStorage.setItem('sm_import_unit', unit);
+    } catch { }
+  }, []);
   const toastTimerRef = useRef<any>(null);
   const isInitialUserLoad = useRef(true);
 
@@ -575,7 +703,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // Also check if IndexedDB has any projects not yet in localStorage
         getJSONRecord<ProjectItem[]>(prefix + 'projects').then((idbSnapshot) => {
           if (idbSnapshot && Array.isArray(idbSnapshot)) {
-            const idbFiltered = idbSnapshot.filter((p) => !isPredefinedProject(p) && !deletedIds.has(p.id));
+            const idbFiltered = idbSnapshot
+              .filter((p) => !isPredefinedProject(p) && !deletedIds.has(p.id))
+              .map((p) => ({
+                ...p,
+                models: (p.models || []).map((m) => ({ ...m, cfg: compactVersionHistory(m.cfg) })),
+              }));
             const missing = idbFiltered.filter((ip) => !sanitized.some((sp) => sp.id === ip.id));
             if (missing.length > 0) {
               setProjects((prev) => [...prev.filter((p) => !deletedIds.has(p.id)), ...missing]);
@@ -681,7 +814,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       try {
         const idbSnapshot = await getJSONRecord<ProjectItem[]>(prefix + 'projects');
         if (idbSnapshot && Array.isArray(idbSnapshot) && !isCancelled) {
-          const filteredIdb = idbSnapshot.filter((p) => !isPredefinedProject(p));
+          const filteredIdb = idbSnapshot
+            .filter((p) => !isPredefinedProject(p))
+            .map((p) => ({
+              ...p,
+              models: (p.models || []).map((m) => ({ ...m, cfg: compactVersionHistory(m.cfg) })),
+            }));
           // Preserve in-memory projects that aren't yet in the older IndexedDB snapshot
           const merged = [...filteredIdb];
           for (const cur of baseProjects) {
@@ -832,9 +970,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 0);
   }, []);
 
+  const showUnsupportedModal = useCallback((fileName: string, projectColor?: string) => {
+    setUnsupportedModalFile(fileName);
+    setUnsupportedModalColor(projectColor);
+  }, []);
+
+  const closeUnsupportedModal = useCallback(() => {
+    setUnsupportedModalFile(null);
+    setUnsupportedModalColor(undefined);
+  }, []);
+
 
   const addBudget = (cat: string, limit: number) => {
-    setBudgets(prev => ({ ...prev, [cat]: limit }));
+    setBudgets(prev => {
+      const next = { ...prev, [cat]: limit };
+      try {
+        localStorage.setItem(prefix + 'budgets', JSON.stringify(next));
+      } catch { }
+      return next;
+    });
   };
 
   const createProject = (
@@ -885,6 +1039,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       tint,
       models: [initialModel],
       ownerUsername: currentUser?.username || currentUser?.email?.split('@')[0] || 'user',
+      // A new project is private until the owner turns on Share to web.
+      shareToWeb: false,
+      isPrivateRestrictOn: false,
     };
 
     // Synchronously persist new project to localStorage immediately so a newly opened window/tab sees it on first tick
@@ -918,6 +1075,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const renameProject = (projectId: string, newName: string) => {
+    // A live project's name is part of its public link, so it stays as published.
+    if (isProjectLive((projects || []).find((p) => p.id === projectId))) {
+      showToast('This project is live, so its name can no longer be changed');
+      return;
+    }
     const now = new Date().toISOString();
     setProjects(prev =>
       (prev || []).map(p => (p.id === projectId ? { ...p, name: newName, updatedAt: now } : p))
@@ -963,22 +1125,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   };
 
-  const deleteProject = (projectId: string) => {
-    if (!projectId) return;
-    const f = projects.find(p => p.id === projectId);
-    const projName = f?.name || 'Project';
+  // Which entries (3D viewer, AR view, virtual try-on) show on the published
+  // page. Unset entries default to on, so a project untouched by this keeps
+  // looking exactly as it did before.
+  const setProjectViewerModes = (
+    projectId: string,
+    modes: { viewer3d?: boolean; arView?: boolean; virtualTryOn?: boolean }
+  ) => {
+    const now = new Date().toISOString();
+    setProjects((prev) =>
+      (prev || []).map((p) =>
+        p.id === projectId
+          ? {
+            ...p,
+            viewerModes: { ...(p.viewerModes || {}), ...modes },
+            updatedAt: now,
+          }
+          : p
+      )
+    );
+  };
 
-    const nextList = (projects || []).filter(p => p.id !== projectId);
+  // Moves projects to the Recycle bin in one update (a loop of single moves would
+  // each start from the same list and undo one another). Their 3D files stay in
+  // the browser until the bin entry is deleted for good.
+  const deleteProjects = (projectIds: string[]) => {
+    const ids = new Set(projectIds.filter(Boolean));
+    if (ids.size === 0) return;
+    const list = projects || [];
+    const removed = list.map((p, index) => ({ p, index })).filter(({ p }) => ids.has(p.id));
+    if (removed.length === 0) return;
+
+    const nextList = list.filter(p => !ids.has(p.id));
     setProjects(nextList);
 
+    // The deleted list keeps these projects from being re-saved by an editor
+    // still open in another tab; restoring takes them off it.
     try {
       localStorage.setItem(prefix + 'projects', JSON.stringify(nextList));
-      localStorage.removeItem(`sm_project_${projectId}`);
+      ids.forEach(id => localStorage.removeItem(`sm_project_${id}`));
 
       const rawDeleted = localStorage.getItem(prefix + 'deleted_projects');
       const deletedList: string[] = rawDeleted ? JSON.parse(rawDeleted) : [];
-      if (!deletedList.includes(projectId)) {
-        deletedList.push(projectId);
+      let changed = false;
+      ids.forEach(id => {
+        if (!deletedList.includes(id)) {
+          deletedList.push(id);
+          changed = true;
+        }
+      });
+      if (changed) {
         localStorage.setItem(prefix + 'deleted_projects', JSON.stringify(deletedList));
         saveJSONRecord(prefix + 'deleted_projects', deletedList).catch(() => { });
       }
@@ -988,25 +1184,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.warn('Failed to delete project from storage:', err);
     }
 
-    try {
-      db.deleteLiveProject(projectId);
-    } catch { }
-
-    if (f?.models) {
-      f.models.forEach(m => {
-        try {
-          deleteModelFile(m.id);
-        } catch { }
-      });
-    }
+    const now = new Date().toISOString();
+    setRecycleBin(prev => [
+      ...removed.map(({ p, index }): RecycleBinEntry => {
+        const { models, ...meta } = p;
+        return {
+          id: `bin_${p.id}_${Date.now()}`,
+          kind: 'project',
+          origin: 'projects',
+          deletedAt: now,
+          project: meta,
+          models: models || [],
+          index,
+        };
+      }),
+      ...prev,
+    ]);
 
     try {
       localStorage.setItem('sm_projects_updated_time', String(Date.now()));
-      window.dispatchEvent(new CustomEvent('sm_projects_updated', { detail: { projectId, deleted: true } }));
+      ids.forEach(id => {
+        window.dispatchEvent(new CustomEvent('sm_projects_updated', { detail: { projectId: id, deleted: true } }));
+      });
     } catch { }
 
-    showToast(`Project "${projName}" deleted successfully`);
+    showToast(
+      removed.length === 1
+        ? `"${removed[0].p.name || 'Project'}" moved to Recycle bin`
+        : `${removed.length} projects moved to Recycle bin`
+    );
   };
+
+  const deleteProject = (projectId: string) => deleteProjects([projectId]);
 
   // Project details (name, category, publish info...) of archived projects, so
   // restoring brings the project back exactly as it was.
@@ -1258,12 +1467,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const addModelToProject = (projectId: string, modelData: Omit<ModelItem, 'id' | 'updated'>): string => {
     const newId = 'm' + Date.now();
     const baseCfg = modelData.cfg || getDefaultSceneConfig();
+    const existingDefaultVariant = baseCfg.variants?.find((v) => v.id === 'c1' || v.id === 'default');
+    const defaultVariantLabel =
+      existingDefaultVariant?.label && existingDefaultVariant.label !== 'Default'
+        ? existingDefaultVariant.label
+        : modelData.src && modelData.name && modelData.name !== 'Untitled' && modelData.name !== 'Untitled Model'
+          ? modelData.name
+          : 'Default';
     const configWithDefaultVariant: SceneConfig = {
       ...baseCfg,
       variants: [
         {
           id: 'c1',
-          label: 'Default',
+          label: defaultVariantLabel,
           hex: '#E8E3D7',
           src: modelData.src,
           fileName: `${modelData.name}.glb`,
@@ -1397,6 +1613,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       name: f.model.name + ' copy',
       status: 'draft',
       updated: now,
+      // The copy gets its own link name when it is first published.
+      publicSlug: undefined,
       // Deep-clone the config so the copy owns its own scene, variants, hotspots
       // and materials — a shared reference means editing one model silently
       // rewrites the other's settings.
@@ -1440,6 +1658,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       mb: item.mb,
       updated: now,
       cfg: item.cfg,
+      publicSlug: item.publicSlug,
     };
 
     setArchived(prev => (prev || []).filter(x => x.id !== modelId));
@@ -1491,7 +1710,260 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     showToast('Model restored from archive');
   };
 
-  const deleteModelPermanently = (modelId: string) => {
+  // ---- Recycle bin -------------------------------------------------------
+  // Kept in IndexedDB (entries hold whole model settings, too big for
+  // localStorage). The ids of binned models are mirrored to localStorage so an
+  // editor tab still open on one does not save it back into its project.
+  const [recycleBin, setRecycleBin] = useState<RecycleBinEntry[]>([]);
+  const [binReadyFor, setBinReadyFor] = useState<string | null>(null);
+  const recycleBinRef = useRef(recycleBin);
+  recycleBinRef.current = recycleBin;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const archivedRef = useRef(archived);
+  archivedRef.current = archived;
+
+  useEffect(() => {
+    let cancelled = false;
+    setBinReadyFor(null);
+    // Ask the browser not to clear stored 3D files when space runs low.
+    try {
+      (navigator as any).storage?.persist?.();
+    } catch { }
+    getJSONRecord<RecycleBinEntry[]>(prefix + 'recycle_bin').then((saved) => {
+      if (cancelled) return;
+      if (Array.isArray(saved)) {
+        setRecycleBin(saved);
+        setBinReadyFor(prefix);
+        return;
+      }
+      // Nothing read back. If models are known to be in the bin, the read
+      // failed: leave saving off so the stored bin is not overwritten.
+      let knownIds: string[] = [];
+      try {
+        knownIds = JSON.parse(localStorage.getItem(prefix + 'binned_model_ids') || '[]');
+      } catch { }
+      setRecycleBin([]);
+      if (!Array.isArray(knownIds) || knownIds.length === 0) setBinReadyFor(prefix);
+      else console.warn('[store] Recycle bin could not be read; changes to it will not be saved this session.');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [prefix]);
+
+  useEffect(() => {
+    if (binReadyFor !== prefix) return;
+    saveJSONRecord(prefix + 'recycle_bin', recycleBin).catch(() => { });
+    try {
+      localStorage.setItem(prefix + 'binned_model_ids', JSON.stringify(recycleBin.flatMap(e => e.models.map(m => m.id))));
+    } catch { }
+  }, [recycleBin, binReadyFor, prefix]);
+
+  const removeFromDeletedProjects = (projectId: string) => {
+    try {
+      const raw = localStorage.getItem(prefix + 'deleted_projects');
+      const list: string[] = raw ? JSON.parse(raw) : [];
+      if (!list.includes(projectId)) return;
+      const next = list.filter(id => id !== projectId);
+      localStorage.setItem(prefix + 'deleted_projects', JSON.stringify(next));
+      saveJSONRecord(prefix + 'deleted_projects', next).catch(() => { });
+    } catch { }
+  };
+
+  const insertAt = <T,>(list: T[], index: number, items: T[]): T[] => {
+    const next = [...list];
+    next.splice(Math.max(0, Math.min(index, next.length)), 0, ...items);
+    return next;
+  };
+
+  /** Moves one model (from a project or from the archive) to the Recycle bin. */
+  const moveModelToBin = (modelId: string) => {
+    const now = new Date().toISOString();
+    const owner = (projects || []).find(p => (p.models || []).some(m => m.id === modelId));
+    if (owner) {
+      const index = owner.models.findIndex(m => m.id === modelId);
+      const model = owner.models[index];
+      const { models: _models, ...meta } = owner;
+      setProjects(prev =>
+        (prev || []).map(p =>
+          p.id === owner.id ? { ...p, updatedAt: now, models: (p.models || []).filter(m => m.id !== modelId) } : p
+        )
+      );
+      setRecycleBin(prev => [
+        { id: `bin_${modelId}_${Date.now()}`, kind: 'model', origin: 'projects', deletedAt: now, project: meta, models: [model], index },
+        ...prev,
+      ]);
+      showToast(`"${model.name}" moved to Recycle bin`);
+      return;
+    }
+
+    const aIndex = (archived || []).findIndex(m => m.id === modelId);
+    if (aIndex < 0) return;
+    const item = archived[aIndex];
+    const pid = item.pid || `p_${modelId}`;
+    const meta: Omit<ProjectItem, 'models'> = readArchivedProjectMeta()[pid] || {
+      id: pid,
+      name: item.pname || 'Untitled Project',
+      desc: '',
+      cat: '',
+      created: now,
+      tint: 'blue',
+    };
+    setArchived(prev => (prev || []).filter(m => m.id !== modelId));
+    setRecycleBin(prev => [
+      { id: `bin_${modelId}_${Date.now()}`, kind: 'model', origin: 'archived', deletedAt: now, project: { ...meta, id: pid }, models: [item], index: aIndex },
+      ...prev,
+    ]);
+    showToast(`"${item.name}" moved to Recycle bin`);
+  };
+
+  /**
+   * Puts a bin entry back where it was deleted from, with its 3D files.
+   * `withProject` restores a model's project too when that is also in the bin.
+   */
+  const restoreFromBin = async (entryId: string, options?: { withProject?: boolean }) => {
+    const entry = recycleBinRef.current.find(e => e.id === entryId);
+    if (!entry) return;
+    const pid = entry.project.id;
+    const parentEntry =
+      entry.kind === 'model' && entry.origin === 'projects' && options?.withProject
+        ? recycleBinRef.current.find(e => e.kind === 'project' && e.origin === 'projects' && e.project.id === pid) || null
+        : null;
+
+    // 3D files first, so the restored models open with their files.
+    const toCheck = [...entry.models, ...(parentEntry?.models || [])];
+    const missing: string[] = [];
+    for (const m of toCheck) {
+      if (!(await ensureModelFiles(entry.project, m))) missing.push(m.name);
+    }
+
+    const now = new Date().toISOString();
+    const stripArchive = ({ pid: _pid, pname: _pname, ...m }: ModelItem) => m;
+    const toArchived = (models: ModelItem[]) => models.map(m => ({ ...m, pid, pname: entry.project.name }));
+
+    if (entry.origin === 'archived') {
+      const items = toArchived(entry.models);
+      setArchived(prev => insertAt((prev || []).filter(m => !items.some(i => i.id === m.id)), entry.index, items));
+      const meta = readArchivedProjectMeta();
+      if (!meta[pid]) writeArchivedProjectMeta({ ...meta, [pid]: entry.project });
+    } else if (entry.kind === 'project') {
+      removeFromDeletedProjects(pid);
+      setProjects(prev => {
+        const list = prev || [];
+        const existing = list.find(p => p.id === pid);
+        if (existing) {
+          return list.map(p =>
+            p.id === pid ? { ...p, models: [...p.models, ...entry.models.filter(m => !p.models.some(x => x.id === m.id))] } : p
+          );
+        }
+        return insertAt(list, entry.index, [{ ...entry.project, updatedAt: now, models: entry.models }]);
+      });
+    } else {
+      const model = stripArchive(entry.models[0]);
+      const projectLive = (projectsRef.current || []).some(p => p.id === pid);
+      const projectArchived = (archivedRef.current || []).some(m => m.pid === pid);
+      if (projectLive) {
+        setProjects(prev =>
+          (prev || []).map(p =>
+            p.id === pid
+              ? { ...p, updatedAt: now, models: insertAt((p.models || []).filter(m => m.id !== model.id), entry.index, [model]) }
+              : p
+          )
+        );
+      } else if (projectArchived) {
+        setArchived(prev => [...toArchived([model]), ...(prev || []).filter(m => m.id !== model.id)]);
+      } else if (parentEntry) {
+        removeFromDeletedProjects(pid);
+        const models = insertAt(parentEntry.models.filter(m => m.id !== model.id), entry.index, [model]);
+        setProjects(prev => insertAt(prev || [], parentEntry.index, [{ ...parentEntry.project, updatedAt: now, models }]));
+      } else {
+        // Its project is gone: bring the project back with this model in it.
+        removeFromDeletedProjects(pid);
+        setProjects(prev => [{ ...entry.project, updatedAt: now, models: [model] }, ...(prev || [])]);
+      }
+    }
+
+    setRecycleBin(prev => prev.filter(e => e.id !== entry.id && e.id !== parentEntry?.id));
+    try {
+      localStorage.setItem('sm_projects_updated_time', String(Date.now()));
+      window.dispatchEvent(new CustomEvent('sm_projects_updated', { detail: { projectId: pid, restored: true } }));
+    } catch { }
+
+    const name = entry.kind === 'project' ? entry.project.name : entry.models[0]?.name;
+    const where = entry.origin === 'archived' ? 'Archived' : entry.kind === 'project' ? 'Home' : `"${entry.project.name}"`;
+    showToast(
+      missing.length > 0
+        ? `"${name}" restored, but the 3D file for ${missing.join(', ')} could not be found. Import it again in the editor.`
+        : `"${name}" restored to ${where}`
+    );
+  };
+
+  /**
+   * Removes bin entries for good, with their 3D files. A file is kept while any
+   * other model still uses it (a duplicated model shares its variants' files).
+   */
+  const deleteFromBinForever = (entryIds: string[]) => {
+    const ids = new Set(entryIds);
+    const doomed = recycleBinRef.current.filter(e => ids.has(e.id));
+    if (doomed.length === 0) return;
+    const remaining = recycleBinRef.current.filter(e => !ids.has(e.id));
+
+    const inUse = new Set<string>();
+    const markUsed = (m: ModelItem) => modelFileKeys(m).forEach(k => inUse.add(k));
+    (projectsRef.current || []).forEach(p => (p.models || []).forEach(markUsed));
+    (archivedRef.current || []).forEach(markUsed);
+    remaining.forEach(e => e.models.forEach(markUsed));
+    try {
+      const saved: ProjectItem[] = JSON.parse(localStorage.getItem(prefix + 'projects') || '[]');
+      saved.forEach(p => (p.models || []).forEach(markUsed));
+    } catch { }
+
+    doomed.forEach(e =>
+      e.models.forEach(m =>
+        modelFileKeys(m).forEach(k => {
+          if (inUse.has(k)) return;
+          inUse.add(k);
+          deleteModelFile(k);
+        })
+      )
+    );
+
+    doomed
+      .filter(e => e.kind === 'project')
+      .forEach(e => {
+        const stillThere =
+          (projectsRef.current || []).some(p => p.id === e.project.id) || remaining.some(r => r.project.id === e.project.id);
+        if (!stillThere) {
+          try {
+            db.deleteLiveProject(e.project.id);
+          } catch { }
+        }
+      });
+
+    setRecycleBin(remaining);
+  };
+
+  // Entries older than RECYCLE_BIN_DAYS are removed when the app opens and
+  // hourly while it stays open (a browser cannot run jobs while it is closed).
+  const deleteFromBinForeverRef = useRef(deleteFromBinForever);
+  deleteFromBinForeverRef.current = deleteFromBinForever;
+  useEffect(() => {
+    if (binReadyFor !== prefix) return;
+    const purgeExpired = () => {
+      const cutoff = Date.now() - RECYCLE_BIN_DAYS * 24 * 60 * 60 * 1000;
+      const expired = recycleBinRef.current.filter(e => Date.parse(e.deletedAt) < cutoff).map(e => e.id);
+      if (expired.length > 0) deleteFromBinForeverRef.current(expired);
+    };
+    const first = setTimeout(purgeExpired, 5000);
+    const hourly = setInterval(purgeExpired, 60 * 60 * 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(hourly);
+    };
+  }, [binReadyFor, prefix]);
+
+  const deleteModelPermanently = (modelId: string, options?: { silent?: boolean }) => {
     deleteModelFile(modelId);
     setProjects(prev =>
       (prev || []).map(p => ({
@@ -1500,7 +1972,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }))
     );
     setArchived(prev => (prev || []).filter(m => m.id !== modelId));
-    showToast('Model deleted permanently');
+    if (!options?.silent) showToast('Model deleted permanently');
   };
 
   const publishModel = (modelId: string) => {
@@ -1577,6 +2049,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       canonicalUrl?: string;
       ownerUsername?: string;
       projectSlug?: string;
+      modelSlugs?: Record<string, string>;
     },
   ) => {
     const proj = (projects || []).find((p) => p.id === projectId);
@@ -1598,6 +2071,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             publishedRevision: effectiveRevision,
             publishedProjectId: projectId,
             ownerUsername: p.ownerUsername || meta.ownerUsername,
+            // The link name is fixed on the first publish; every update reuses it.
             projectSlug: p.projectSlug || meta.projectSlug,
             publicUrl: meta.publicUrl,
             canonicalUrl: meta.canonicalUrl || meta.publicUrl,
@@ -1610,7 +2084,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               },
             ],
             // Every model in the project is now marked published.
-            models: (p.models || []).map((m) => ({ ...m, status: 'published', updated: now })),
+            models: (p.models || []).map((m) => ({
+              ...m,
+              status: 'published',
+              updated: now,
+              publicSlug: m.publicSlug || meta.modelSlugs?.[m.id],
+            })),
           }
           : p,
       ),
@@ -1712,7 +2191,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       try {
         new Notification(`Super Major Workspace: ${org.name}`, {
           body: `Invitation sent to ${trimmedName} (${trimmedRole}). Awaiting acceptance.`,
-          icon: '/favicon.ico',
+          icon: '/fav-icon.webp',
         });
       } catch { }
     }
@@ -1767,6 +2246,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     archived,
     activity,
     budgets,
+    maxUploadMb,
+    setMaxUploadMb,
     teamMembers,
     inviteTeamMember,
     removeTeamMember,
@@ -1778,11 +2259,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setNotificationPromptOpen,
     toastMessage,
     showToast,
+    unsupportedModalFile,
+    showUnsupportedModal,
+    closeUnsupportedModal,
+    importUnit,
+    setImportUnit,
     addBudget,
     createProject,
     renameProject,
     updateProjectCategory,
     deleteProject,
+    deleteProjects,
+    recycleBin,
+    moveModelToBin,
+    restoreFromBin,
+    deleteFromBinForever,
     archiveProject,
     restoreProject,
     refreshProjects,
@@ -1801,12 +2292,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     updateProjectPublishStatus,
     setProjectShareToWeb,
     setProjectPrivateRestrict,
+    setProjectViewerModes,
   }), [
     org,
     projects,
     archived,
     activity,
     budgets,
+    maxUploadMb,
+    setMaxUploadMb,
     teamMembers,
     inviteTeamMember,
     removeTeamMember,
@@ -1817,11 +2311,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     notificationPromptOpen,
     toastMessage,
     showToast,
+    unsupportedModalFile,
+    showUnsupportedModal,
+    closeUnsupportedModal,
+    importUnit,
+    setImportUnit,
     addBudget,
     createProject,
     renameProject,
     updateProjectCategory,
     deleteProject,
+    deleteProjects,
+    recycleBin,
+    moveModelToBin,
+    restoreFromBin,
+    deleteFromBinForever,
     archiveProject,
     restoreProject,
     refreshProjects,
@@ -1840,6 +2344,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     updateProjectPublishStatus,
     setProjectShareToWeb,
     setProjectPrivateRestrict,
+    setProjectViewerModes,
   ]);
 
   return (
@@ -1927,6 +2432,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             &times;
           </button>
         </div>
+      )}
+      {unsupportedModalFile && (
+        <UnsupportedFormatModal
+          isOpen={!!unsupportedModalFile}
+          fileName={unsupportedModalFile}
+          onClose={closeUnsupportedModal}
+          projectColor={unsupportedModalColor || 'var(--accent, #C05621)'}
+        />
       )}
     </StoreContext.Provider>
   );

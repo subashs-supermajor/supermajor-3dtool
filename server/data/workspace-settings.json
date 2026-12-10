@@ -1,35 +1,53 @@
 {
-  "workspaceId": "default",
-  "workspaceName": "Aerobar Eyewear",
-  "workspaceSlug": "aerobar",
-  "watermark": true,
-  "publicShare": true,
-  "embedDomains": [
-    "aerobar.com",
-    "shop.aerobar.com"
-  ],
-  "budgets": {
-    "Eyewear": 50000,
-    "Watches": 75000,
-    "Jewelry": 60000,
-    "Handbags": 45000,
-    "Footwear": 80000,
-    "Other": 50000
-  },
-  "maxFileSize": 25,
-  "brandTheme": "Adaptive Light",
-  "apiKeys": [
-    {
-      "id": "k1",
-      "name": "Shopify Storefront WebXR",
-      "key": "sm_live_8f7b2c9e10a4b3d7",
-      "created": "2026-08-12"
+  "workspaces": {
+    "default": {
+      "workspaceId": "default",
+      "workspaceName": "Aerobar Eyewear",
+      "workspaceSlug": "aerobar",
+      "watermark": true,
+      "publicShare": true,
+      "embedDomains": [
+        "aerobar.com",
+        "shop.aerobar.com"
+      ],
+      "budgets": {
+        "Eyewear": 50000,
+        "Watches": 75000,
+        "Jewelry": 60000,
+        "Handbags": 45000,
+        "Footwear": 80000,
+        "Other": 50000
+      },
+      "maxFileSize": 25,
+      "brandTheme": "Adaptive Light",
+      "apiKeys": [
+        {
+          "id": "k1",
+          "name": "Shopify Storefront WebXR",
+          "key": "sm_live_8f7b2c9e10a4b3d7",
+          "created": "2026-08-12"
+        }
+      ],
+      "updatedAt": "2026-09-10T06:25:07.168Z",
+      "persistedInDynamo": false,
+      "id": "workspace_default",
+      "pk": "WORKSPACE#default",
+      "sk": "SETTINGS",
+      "experienceId": "workspace_default"
+    },
+    "platform": {
+      "workspaceId": "platform",
+      "workspaceName": "",
+      "embedDomains": [],
+      "budgets": {},
+      "maxFileSize": 150,
+      "apiKeys": [],
+      "updatedAt": "2026-11-12T07:24:06.971Z",
+      "persistedInDynamo": false,
+      "id": "workspace_platform",
+      "pk": "WORKSPACE#platform",
+      "sk": "SETTINGS",
+      "experienceId": "workspace_platform"
     }
-  ],
-  "updatedAt": "2026-09-10T06:25:07.168Z",
-  "persistedInDynamo": false,
-  "id": "workspace_default",
-  "pk": "WORKSPACE#default",
-  "sk": "SETTINGS",
-  "experienceId": "workspace_default"
+  }
 }

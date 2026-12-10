@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { RoleSelect, OrganizationSelect } from '../../components/common/AccountFields';
 import { usersApi } from '../../services/api/usersApi';
 import { db } from '../../services/db/database';
 import { SafeUser, UserStatus, RoleType } from '../../types/auth';
@@ -20,8 +21,6 @@ import {
   CheckCircleIcon,
   AlertTriangleIcon,
   EyeIcon,
-  EyeOffIcon,
-  CopyIcon,
   ChevronDownIcon,
   EditIcon,
   TrashIcon,
@@ -36,10 +35,6 @@ export const SuperAdminUsersPage: React.FC = () => {
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
-  const [showAllPasswords, setShowAllPasswords] = useState(false);
-  const [resetPwVisible, setResetPwVisible] = useState(false);
-  const [editPwVisible, setEditPwVisible] = useState(false);
 
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -99,8 +94,9 @@ export const SuperAdminUsersPage: React.FC = () => {
     email: '',
     phone: '',
     roleType: 'USER' as RoleType,
-    organizationName: 'Super Major Studios',
-    jobTitle: 'Team Member',
+    roleId: 'role_user',
+    organizationId: '',
+    jobTitle: '',
     password: '',
     status: 'ACTIVE' as UserStatus,
   });
@@ -138,8 +134,9 @@ export const SuperAdminUsersPage: React.FC = () => {
         email: '',
         phone: '',
         roleType: 'USER',
-        organizationName: 'Super Major Studios',
-        jobTitle: 'Team Member',
+        roleId: 'role_user',
+        organizationId: '',
+        jobTitle: '',
         password: '',
         status: 'ACTIVE',
       });
@@ -157,8 +154,8 @@ export const SuperAdminUsersPage: React.FC = () => {
         firstName: editUser.firstName,
         lastName: editUser.lastName,
         jobTitle: editUser.jobTitle,
-        organizationName: editUser.organizationName,
-        roleType: editUser.roleType,
+        organizationId: editUser.organizationId,
+        roleId: editUser.roleId,
       });
       showToast('User updated');
       setEditUser(null);
@@ -217,30 +214,8 @@ export const SuperAdminUsersPage: React.FC = () => {
     showToast('Exported user directory to CSV');
   };
 
-  const togglePasswordVisibility = (userId: string) => {
-    setVisiblePasswords((prev) => ({ ...prev, [userId]: !prev[userId] }));
-  };
 
-  const toggleShowAllPasswords = () => {
-    const next = !showAllPasswords;
-    setShowAllPasswords(next);
-    if (next) {
-      const all: Record<string, boolean> = {};
-      users.forEach((u) => { all[u.id] = true; });
-      setVisiblePasswords(all);
-    } else {
-      setVisiblePasswords({});
-    }
-  };
 
-  const copyPassword = (password?: string) => {
-    if (!password) {
-      showToast('No password available to copy');
-      return;
-    }
-    navigator.clipboard?.writeText(password);
-    showToast('Password copied to clipboard');
-  };
 
   return (
     <div className="admin-content-scroll">
@@ -355,15 +330,6 @@ export const SuperAdminUsersPage: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            {/* <button
-              type="button"
-              className="btn btn-sec"
-              style={{ height: '32px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              onClick={toggleShowAllPasswords}
-            >
-              {showAllPasswords ? <EyeOffIcon size={13} /> : <EyeIcon size={13} />}
-              <span>{showAllPasswords ? 'Hide All Passwords' : 'Show All Passwords'}</span>
-            </button> */}
             <div style={{ fontSize: '12px', color: 'var(--ink-3)' }}>
               Showing <b>{users.length}</b> accounts
             </div>
@@ -386,20 +352,6 @@ export const SuperAdminUsersPage: React.FC = () => {
                 </th>
                 <th>User</th>
                 <th>Role</th>
-                <th>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <span>Password</span>
-                    <button
-                      type="button"
-                      className="btn btn-gh"
-                      style={{ padding: '2px 4px', height: 'auto', fontSize: '10px', color: 'var(--ink-3)' }}
-                      title={showAllPasswords ? 'Hide all passwords' : 'Show all passwords'}
-                      onClick={toggleShowAllPasswords}
-                    >
-                      {showAllPasswords ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
-                    </button>
-                  </div>
-                </th>
                 <th>Organization</th>
                 <th>Status</th>
                 <th>Login</th>
@@ -448,44 +400,6 @@ export const SuperAdminUsersPage: React.FC = () => {
                     </td>
                     <td>
                       <RoleBadge role={user.roleType} />
-                    </td>
-                    <td>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        <span
-                          className="mono"
-                          style={{
-                            fontSize: visiblePasswords[user.id] ? '12px' : '13px',
-                            letterSpacing: visiblePasswords[user.id] ? 'normal' : '2px',
-                            fontWeight: visiblePasswords[user.id] ? 600 : 700,
-                            color: visiblePasswords[user.id] ? 'var(--ink)' : 'var(--ink-3)',
-                            minWidth: '70px',
-                          }}
-                        >
-                          {visiblePasswords[user.id] ? (user.plainPassword || '—') : '••••••••'}
-                        </span>
-                        {user.plainPassword && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn btn-gh"
-                              style={{ padding: '3px', height: '22px', width: '22px', borderRadius: '4px', color: 'var(--ink-3)' }}
-                              title={visiblePasswords[user.id] ? 'Hide password' : 'View password'}
-                              onClick={() => togglePasswordVisibility(user.id)}
-                            >
-                              {visiblePasswords[user.id] ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-gh"
-                              style={{ padding: '3px', height: '22px', width: '22px', borderRadius: '4px', color: 'var(--ink-3)' }}
-                              title="Copy password"
-                              onClick={() => copyPassword(user.plainPassword)}
-                            >
-                              <CopyIcon size={12} />
-                            </button>
-                          </>
-                        )}
-                      </div>
                     </td>
                     <td>
                       <span style={{ fontSize: '12px' }}>{user.organizationName || '—'}</span>
@@ -601,28 +515,21 @@ export const SuperAdminUsersPage: React.FC = () => {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
               <div className="auth-form-group">
-                <label>Role</label>
-                <select
-                  className="auth-input-wrapper"
-                  style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--line-2)' }}
-                  value={formData.roleType}
-                  onChange={(e) => setFormData({ ...formData, roleType: e.target.value as RoleType })}
-                >
-                  <option value="USER">Client / Creator (USER)</option>
-                  <option value="ADMIN">Workspace Admin (ADMIN)</option>
-                  <option value="SUPER_ADMIN">Super Administrator (SUPER_ADMIN)</option>
-                </select>
+                <label htmlFor="new-user-role">Role</label>
+                <RoleSelect
+                  id="new-user-role"
+                  value={formData.roleId}
+                  onChange={(roleId) => setFormData({ ...formData, roleId })}
+                />
               </div>
 
               <div className="auth-form-group">
-                <label>Organization</label>
-                <div className="auth-input-wrapper">
-                  <input
-                    type="text"
-                    value={formData.organizationName}
-                    onChange={(e) => setFormData({ ...formData, organizationName: e.target.value })}
-                  />
-                </div>
+                <label htmlFor="new-user-org">Workspace</label>
+                <OrganizationSelect
+                  id="new-user-org"
+                  value={formData.organizationId}
+                  onChange={(organizationId) => setFormData({ ...formData, organizationId })}
+                />
               </div>
             </div>
 
@@ -682,82 +589,24 @@ export const SuperAdminUsersPage: React.FC = () => {
               </div>
 
               <div className="auth-form-group">
-                <label>Role</label>
-                <select
-                  className="auth-input-wrapper"
-                  style={{ width: '100%', height: '38px', padding: '0 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--line-2)' }}
-                  value={editUser.roleType}
-                  onChange={(e) => setEditUser({ ...editUser, roleType: e.target.value as RoleType })}
-                >
-                  <option value="USER">Client / Creator (USER)</option>
-                  <option value="ADMIN">Workspace Admin (ADMIN)</option>
-                  <option value="SUPER_ADMIN">Super Administrator (SUPER_ADMIN)</option>
-                </select>
+                <label htmlFor="edit-user-role">Role</label>
+                <RoleSelect
+                  id="edit-user-role"
+                  value={editUser.roleId}
+                  disabled={editUser.id === currentUser?.id}
+                  onChange={(roleId) => setEditUser({ ...editUser, roleId })}
+                />
               </div>
 
               <div className="auth-form-group">
-                <label>Organization</label>
-                <div className="auth-input-wrapper">
-                  <input
-                    type="text"
-                    value={editUser.organizationName || ''}
-                    onChange={(e) => setEditUser({ ...editUser, organizationName: e.target.value })}
-                  />
-                </div>
+                <label htmlFor="edit-user-org">Workspace</label>
+                <OrganizationSelect
+                  id="edit-user-org"
+                  value={editUser.organizationId || ''}
+                  onChange={(organizationId) => setEditUser({ ...editUser, organizationId })}
+                />
               </div>
 
-              {editUser.plainPassword && (
-                <div
-                  style={{
-                    background: 'var(--sunken)',
-                    border: '1px solid var(--line)',
-                    borderRadius: 'var(--r-sm)',
-                    padding: '10px 14px',
-                    marginTop: '4px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      Current Password
-                    </div>
-                    <div style={{ marginTop: '3px' }}>
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: editPwVisible ? '13px' : '14px',
-                          letterSpacing: editPwVisible ? 'normal' : '2px',
-                          fontWeight: 600,
-                        }}
-                      >
-                        {editPwVisible ? editUser.plainPassword : '••••••••'}
-                      </span>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      type="button"
-                      className="btn btn-sec"
-                      style={{ height: '26px', padding: '0 8px', fontSize: '11px' }}
-                      onClick={() => setEditPwVisible(!editPwVisible)}
-                    >
-                      {editPwVisible ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
-                      <span style={{ marginLeft: '4px' }}>{editPwVisible ? 'Hide' : 'Show'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sec"
-                      style={{ height: '26px', padding: '0 8px', fontSize: '11px' }}
-                      onClick={() => copyPassword(editUser.plainPassword)}
-                    >
-                      <CopyIcon size={12} />
-                      <span style={{ marginLeft: '4px' }}>Copy</span>
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
             <div className="mfoot">
               <button type="button" className="btn btn-sec" onClick={() => setEditUser(null)}>
@@ -778,58 +627,6 @@ export const SuperAdminUsersPage: React.FC = () => {
             <h3>Reset Password: {resetPwUser.email}</h3>
           </div>
           <div className="mbody">
-            {resetPwUser.plainPassword && (
-              <div
-                style={{
-                  background: 'var(--sunken)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 'var(--r-sm)',
-                  padding: '10px 14px',
-                  marginBottom: '14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                    Current Password
-                  </div>
-                  <div style={{ marginTop: '3px' }}>
-                    <span
-                      className="mono"
-                      style={{
-                        fontSize: resetPwVisible ? '13px' : '14px',
-                        letterSpacing: resetPwVisible ? 'normal' : '2px',
-                        fontWeight: 600,
-                      }}
-                    >
-                      {resetPwVisible ? resetPwUser.plainPassword : '••••••••'}
-                    </span>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '4px' }}>
-                  <button
-                    type="button"
-                    className="btn btn-sec"
-                    style={{ height: '26px', padding: '0 8px', fontSize: '11px' }}
-                    onClick={() => setResetPwVisible(!resetPwVisible)}
-                  >
-                    {resetPwVisible ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
-                    <span style={{ marginLeft: '4px' }}>{resetPwVisible ? 'Hide' : 'Show'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sec"
-                    style={{ height: '26px', padding: '0 8px', fontSize: '11px' }}
-                    onClick={() => copyPassword(resetPwUser.plainPassword)}
-                  >
-                    <CopyIcon size={12} />
-                    <span style={{ marginLeft: '4px' }}>Copy</span>
-                  </button>
-                </div>
-              </div>
-            )}
             <p style={{ fontSize: '13px', color: 'var(--ink-2)', marginBottom: '14px' }}>
               Setting a new password will immediately revoke all current active sessions on all devices for this account.
             </p>

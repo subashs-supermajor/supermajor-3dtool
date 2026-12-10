@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { ModelItem, SceneConfig, SelectionTarget, HotspotItem, AnimEditState } from '../../types';
 import { ENVS, useStore } from '../../state/store';
 import {
-  GridToolIcon,
   DimsToolIcon,
   AxisToolIcon,
   FullscreenIcon,
@@ -19,20 +18,24 @@ import { applyModelExplode, getThreeScene } from '../../utils/explodeModel';
 import { highlightMaterialInScene, removeMaterialHighlight, focusCameraOnMaterial } from '../../utils/materialHighlight';
 import { getOrRestoreLiveBlobUrl, isLiveBlobUrl } from '../../services/db/modelStorage';
 import { AiStudioModal } from './tools/AiStudioModal';
-import { applyAnimationEvaluations, resolveAnimTargetObject, queueModelViewerRender, getModelScene, resetModelTransforms,} from '../../utils/animationEngine';
+import { applyAnimationEvaluations, resolveAnimTargetObject, queueModelViewerRender, refreshModelViewerShadow, getModelScene, resetModelTransforms } from '../../utils/animationEngine';
 import { CameraSnapshot } from '../../utils/cameraState';
 import { getScopedHotspots } from '../../utils/hotspotScope';
-import { SHARED_ORBIT_CONFIG, applySharedOrbitControls } from '../../constants/orbitConfig';
-import { normalizeModelMaterials, applyPbrMaterialsToViewer, resetModelMaterialsToInitial } from '../../utils/materialApply';
+import { SHARED_ORBIT_CONFIG, applySharedOrbitControls, beginSmoothGlide, shortestOrbit } from '../../constants/orbitConfig';
+import { normalizeModelMaterials, applyPbrMaterialsToViewer, resetModelMaterialsToInitial, initialMaterialKey } from '../../utils/materialApply';
 import { isNonModelMesh } from '../../utils/sceneMeshFilter';
 import { applyShadowColor, applyPartVisibility } from '../../utils/sceneDisplay';
 import fixWebmDuration from 'fix-webm-duration';
+import { encodeTurntable, pickTurntableEncoding } from '../../services/animation/turntableEncoder';
 import { SceneDetailedStats } from './right/PreviewInspector';
 import { captureCleanModelSnapshot, forceSceneRender, renderModelThumbnail } from '../../utils/modelSnapshot';
 import { resolveBinary } from '../../services/publishService';
 import { Focus } from 'lucide-react';
 import { AxisGizmo } from './AxisGizmo';
-import { isDefaultSceneBg, STUDIO_BACKDROP } from '../../utils/sceneDefaults';
+import { isDefaultSceneBg, STUDIO_BACKDROP, DEFAULT_EXPOSURE } from '../../utils/sceneDefaults';
+import { computeAutoExposureScale } from '../../utils/autoExposure';
+import { isTimelineDrivingPlayback } from '../../utils/timelinePlayback';
+import { isGradientDark } from '../../utils/color';
 
 /**
  * model-viewer only draws up to about twice the camera distance (its far plane
@@ -61,11 +64,12 @@ const keepGridInsideFarPlane = (mv: any, gridReach: () => number) => {
 import { applyCustomLightsToScene, removeCustomLightsFromScene } from '../../utils/customLights';
 import { ModelViewerLoader, ModelLoadingStage } from '../common/ModelViewerLoader';
 import { createOriginAxisGizmo, OriginAxisGizmoInstance, GizmoAxis } from '../../utils/originAxisGizmo';
+import { snapSize, videoSize, frameInViewport, SNAP_SIZES, type SnapFormat, type SnapRatio, type SnapSize, type VideoFormat, type VideoRatio } from '../../utils/exportSizes';
 
 // Backgrounds never changed from the project default show as white in the
 // editor; colours the user chose show as set.
-const sceneSolidBg = (scene?: { bg?: string; mode?: string }) =>
-  !isDefaultSceneBg(scene?.bg) ? (scene!.bg as string) : scene?.mode === 'dark' ? '#1A1A1A' : '#FFFFFF';
+const sceneSolidBg = (scene?: { bg?: string; bgType?: string; mode?: string }) =>
+  !isDefaultSceneBg(scene?.bg, scene?.bgType) ? (scene!.bg as string) : scene?.mode === 'dark' ? '#1A1A1A' : '#FFFFFF';
 
 export interface ScreenshotPreset {
   key: string;
@@ -154,6 +158,68 @@ export const VIDEO_PRESETS: VideoPreset[] = [
   { key: '2160p', label: '2160p 4K', width: 3840, height: 2160 },
 ];
 
+/**
+ * Point the export camera at the SAME area the on-screen capture frame shows.
+ * A narrower output keeps the viewport's height (sides trimmed); a wider one
+ * keeps its width, so the vertical field of view is narrowed to trim the top
+ * and bottom instead of revealing extra scene at the sides.
+ */
+function setCaptureAspect(camera: any, aspect: number) {
+  if (!camera) return;
+  if (camera.__captureBase === undefined) {
+    camera.__captureBase = { fov: camera.fov, aspect: camera.aspect };
+  }
+  const base = camera.__captureBase;
+  camera.aspect = aspect;
+  if (typeof base.fov === 'number' && Number.isFinite(base.aspect) && base.aspect > 0) {
+    camera.fov =
+      aspect > base.aspect
+        ? (2 * Math.atan(Math.tan((base.fov * Math.PI) / 360) * (base.aspect / aspect)) * 180) / Math.PI
+        : base.fov;
+  }
+}
+
+function restoreCaptureAspect(camera: any, aspect: number) {
+  if (!camera) return;
+  const base = camera.__captureBase;
+  if (base && typeof base.fov === 'number') camera.fov = base.fov;
+  delete camera.__captureBase;
+  camera.aspect = aspect;
+}
+
+/** Dims everything outside the area a Snap / Video export will capture. */
+const ExportFrameOverlay: React.FC<{ aspect: number; hostRef: React.RefObject<HTMLDivElement> }> = ({ aspect, hostRef }) => {
+  const [size, setSize] = React.useState({ w: 0, h: 0 });
+  React.useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const read = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hostRef]);
+  if (!size.w || !size.h) return null;
+  const f = frameInViewport(aspect, size.w, size.h);
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        left: (size.w - f.width) / 2,
+        top: (size.h - f.height) / 2,
+        width: f.width,
+        height: f.height,
+        boxShadow: '0 0 0 9999px rgba(15, 15, 12, 0.38)',
+        outline: '1.5px dashed rgba(255, 255, 255, 0.9)',
+        outlineOffset: '-1px',
+        pointerEvents: 'none',
+        zIndex: 14,
+      }}
+    />
+  );
+};
+
 interface StageProps {
   model: ModelItem;
   /** Name of the project this model belongs to — used (with the model name) to name downloaded screenshots. */
@@ -171,6 +237,8 @@ interface StageProps {
     mb: number;
     tris: number;
     materials: number;
+    /** Real draw calls: one per mesh per material group. */
+    drawCalls?: number;
     dims: { x: number; y: number; z: number; minY: number; centerX?: number; centerY?: number; centerZ?: number };
     detailedStats?: SceneDetailedStats;
   }) => void;
@@ -180,13 +248,13 @@ interface StageProps {
   onDeleteModel?: () => void;
   isPreviewMode?: boolean;
   /** Output format for the screenshot export feature — chosen in the right panel's ScreenshotInspector. */
-  screenshotFormat: 'png' | 'webp' | 'jpg' | 'jpeg' | 'svg';
+  screenshotFormat: SnapFormat;
   transparentScreenshot: boolean;
   isCapturingScreenshot: boolean;
   onScreenshotCaptureStart: (presetName: string) => void;
   onScreenshotCaptureEnd: () => void;
   /** Bumped (new nonce) by ScreenshotInspector to request a capture at the given preset key. */
-  screenshotRequest: { presetKey: string; nonce: number } | null;
+  screenshotRequest: { presetKey: string; ratio?: SnapRatio; nonce: number } | null;
   onScreenshotRequestHandled: () => void;
   /** 360° video recording state, controlled from the right panel's VideoExportInspector. */
   isRecording: boolean;
@@ -194,15 +262,32 @@ interface StageProps {
   onRecordingStart: (label: string) => void;
   onRecordingEnd: () => void;
   /** Bumped (new nonce) by VideoExportInspector to request starting/stopping a recording. */
-  videoRecordRequest: { action: 'start' | 'stop'; presetKey?: string; nonce: number } | null;
+  videoRecordRequest: { action: 'start' | 'stop'; presetKey?: string; ratio?: VideoRatio; nonce: number } | null;
   onVideoRecordRequestHandled: () => void;
   /** Output container format for the video export feature — chosen in the right panel's VideoExportInspector. */
-  videoFormat: 'webm' | 'mp4';
+  videoFormat: VideoFormat;
   /** Recording duration in seconds (5-20), chosen in the right panel's VideoExportInspector. */
   recordDuration: number;
   /** 3-2-1 "get ready" countdown before a recording actually starts (null when not counting down). */
   countdownSeconds: number | null;
   onCountdownTick: (seconds: number | null) => void;
+  /** Width ÷ height of the Snap / Video output. Shows the capture frame on the viewport (null = none). */
+  exportFrameAspect?: number | null;
+}
+
+/**
+ * Camera orbit limits for the Orbit limits setting. With the ground plane on,
+ * the camera stops at the horizon (90°) so it can't look up through the floor.
+ */
+function orbitLimitsFor(limits: string | undefined, _groundOn: boolean): { min: string; max: string } {
+  switch (limits) {
+    case 'horizon':
+      return { min: '-Infinity 25deg 5%', max: 'Infinity 90deg Infinity' };
+    case 'front':
+      return { min: '-45deg 25deg 5%', max: '45deg 90deg Infinity' };
+    default:
+      return { min: '-Infinity -Infinity 5%', max: 'Infinity Infinity Infinity' };
+  }
 }
 
 export const Stage: React.FC<StageProps> = ({
@@ -238,9 +323,10 @@ export const Stage: React.FC<StageProps> = ({
   recordDuration,
   countdownSeconds,
   onCountdownTick,
+  exportFrameAspect = null,
   isPreviewMode = false,
 }) => {
-  const { showToast, updateModel } = useStore();
+  const { showToast, showUnsupportedModal, projects, updateModel } = useStore();
   const wellRef = useRef<HTMLDivElement>(null);
   const stageFileInputRef = useRef<HTMLInputElement>(null);
   const mvRef = useRef<any>(null);
@@ -363,7 +449,7 @@ export const Stage: React.FC<StageProps> = ({
   // Listen to browser-level fullscreen changes (including Esc key exit)
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      setIsFullscreen(!!(document.fullscreenElement || (document as any).webkitFullscreenElement));
     };
 
     document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -379,9 +465,13 @@ export const Stage: React.FC<StageProps> = ({
     };
   }, []);
 
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const handleToggleFullscreen = () => {
-    if (document.fullscreenElement) {
-      if (document.exitFullscreen) {
+    if (document.fullscreenElement || (document as any).webkitFullscreenElement || isPseudoFullscreen) {
+      if (isPseudoFullscreen) {
+        setIsPseudoFullscreen(false);
+        setIsFullscreen(false);
+      } else if (document.exitFullscreen) {
         document.exitFullscreen().catch((err) => console.warn(err));
       } else if ((document as any).webkitExitFullscreen) {
         (document as any).webkitExitFullscreen();
@@ -400,12 +490,26 @@ export const Stage: React.FC<StageProps> = ({
         (targetEl as any).mozRequestFullScreen();
       } else if ((targetEl as any).msRequestFullscreen) {
         (targetEl as any).msRequestFullscreen();
+      } else {
+        // iPhone Safari has no element fullscreen: fill the screen with CSS instead.
+        setIsPseudoFullscreen(true);
+        setIsFullscreen(true);
       }
     }
   };
 
   const activeVariantObj = config.variants.find((v) => v.id === config.activeVariant);
   const activeModelSrc = activeVariantObj?.src || model.src;
+  // A variant added with + has no 3D model of its own until one is imported for
+  // it: the editor shows the import box instead of borrowing the main model.
+  // (A variant that uses a look built into the main file does use that file.)
+  const isEmptyVariant = !!(
+    activeVariantObj &&
+    activeVariantObj.id !== config.variants[0]?.id &&
+    !(typeof activeVariantObj.src === 'string' && activeVariantObj.src.trim() !== '') &&
+    !activeVariantObj.fileVariant
+  );
+
 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isModelLoading, setIsModelLoading] = useState<boolean>(true);
@@ -414,12 +518,27 @@ export const Stage: React.FC<StageProps> = ({
   const loadStartTimeRef = useRef<number>(Date.now());
 
   const [resolvedSrc, setResolvedSrc] = useState<string>(() => {
-    const raw = activeVariantObj?.src || model?.src || '';
+    const raw = isEmptyVariant ? '' : activeVariantObj?.src || model?.src || '';
     if (!raw) return '';
     if (!raw.startsWith('blob:')) return raw;
     if (isLiveBlobUrl(raw)) return raw;
     return '';
   });
+  // Built-in looks of the 3D file (glTF material variants): show the one the
+  // active variant uses, and apply it again whenever the model reloads.
+  const activeFileVariant = activeVariantObj?.fileVariant || null;
+  useEffect(() => {
+    const mv: any = mvRef.current;
+    if (!mv) return;
+    const apply = () => {
+      const names: string[] = mv.availableVariants || [];
+      const wanted = activeFileVariant && names.includes(activeFileVariant) ? activeFileVariant : null;
+      if ((mv.variantName || null) !== wanted) mv.variantName = wanted;
+    };
+    apply();
+    mv.addEventListener('load', apply);
+    return () => mv.removeEventListener('load', apply);
+  }, [activeFileVariant, resolvedSrc]);
 
   const prevModelIdRef = useRef<string | null>(model?.id || null);
   const prevResolvedSrcRef = useRef<string | null>(resolvedSrc || null);
@@ -428,23 +547,61 @@ export const Stage: React.FC<StageProps> = ({
   // the whole model, not screenshotted from this viewport, which may be zoomed,
   // panned or not yet painted. Debounced so camera moves and slider drags don't
   // re-render it repeatedly; reads the latest inputs when it fires.
-  const thumbInputsRef = useRef({ modelId: '', src: '', materials: [] as any[] });
-  thumbInputsRef.current = { modelId: model?.id || '', src: resolvedSrc, materials: config.materials || [] };
-  const thumbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const queueThumbnail = useRef(() => {
-    if (thumbTimerRef.current) clearTimeout(thumbTimerRef.current);
-    thumbTimerRef.current = setTimeout(async () => {
-      const { modelId, src, materials } = thumbInputsRef.current;
-      if (!modelId || !src) return;
-      const url = await renderModelThumbnail(src, { materials });
-      // Skip if the editor moved on to another model meanwhile.
-      if (url && thumbInputsRef.current.modelId === modelId) {
-        updateModel(modelId, (prev) => ({ ...prev, thumbnail: url, customImage: url }));
-      }
-    }, 1200);
+  //
+  // The card image is rendered by loading the model a second time into a hidden
+  // model-viewer. Doing that while this editor is on screen disturbs the visible
+  // view (it re-renders at a different quality for a moment: a flash after every
+  // edit), so it is only done when the editor isn't showing: when leaving it,
+  // switching to another model, or when the browser tab is hidden. The cards are
+  // only seen at those times anyway.
+  // Per-model exposure calibration so bright/high-albedo models do not bleach at 1.00.
+  const [autoExposureScale, setAutoExposureScale] = useState(1);
+
+  const thumbEnv = ENVS.find((e) => e.id === config.scene?.envId) || ENVS[0];
+  type ThumbInputs = { modelId: string; src: string; materials: any[]; hiddenParts: string[]; envImage: string; exposure: number };
+  const thumbInputsRef = useRef<ThumbInputs>({ modelId: '', src: '', materials: [], hiddenParts: [], envImage: '', exposure: 1 });
+  thumbInputsRef.current = {
+    modelId: model?.id || '',
+    src: resolvedSrc,
+    materials: config.materials || [],
+    hiddenParts: config.hiddenParts || [],
+    envImage: thumbEnv.img || '',
+    exposure: (config.scene?.exposure || DEFAULT_EXPOSURE) * (thumbEnv.ev || 1) * autoExposureScale,
+  };
+  // The inputs as of the last finished render: still the previous model's
+  // while switching models (effect clean-ups run before this is updated).
+  const committedThumbInputsRef = useRef<ThumbInputs>(thumbInputsRef.current);
+  useEffect(() => {
+    committedThumbInputsRef.current = thumbInputsRef.current;
+  });
+  // True from an edit until its card image has been rendered.
+  const thumbDirtyRef = useRef(false);
+  const runThumbnail = useRef(async (inputs: ThumbInputs) => {
+    const { modelId, src, materials, hiddenParts, envImage, exposure } = inputs;
+    if (!modelId || !src) return;
+    const url = await renderModelThumbnail(src, { materials, hiddenParts, envImage, exposure });
+    if (url) updateModel(modelId, (prev) => ({ ...prev, thumbnail: url, customImage: url }));
   }).current;
-  useEffect(() => () => {
-    if (thumbTimerRef.current) clearTimeout(thumbTimerRef.current);
+  const flushThumbnail = useRef(() => {
+    if (!thumbDirtyRef.current) return;
+    thumbDirtyRef.current = false;
+    void runThumbnail({ ...committedThumbInputsRef.current });
+  }).current;
+  // Called after edits: only notes that the card image is out of date.
+  const queueThumbnail = useRef(() => {
+    thumbDirtyRef.current = true;
+  }).current;
+  // Leaving the editor: render the card image now.
+  useEffect(() => () => flushThumbnail(), []);
+  // Switching to another model: render the previous one's card image.
+  useEffect(() => () => flushThumbnail(), [model?.id]);
+  // Tab hidden (switched tab or minimised): nothing is on screen to disturb.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushThumbnail();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
   // Preview image for every variant that has none yet (the default model and
@@ -461,7 +618,7 @@ export const Stage: React.FC<StageProps> = ({
     if (isPreviewMode || isModelLoading || !model?.id || !resolvedSrc || !variantsMissingImage) return;
     const modelId = model.id;
     for (const variantId of variantsMissingImage.split(',')) {
-      const key = `${modelId}:${variantId}`;
+      const key = `${modelId}:${variantId}:${resolvedSrc}`;
       if (variantImageTriedRef.current.has(key)) continue;
       variantImageTriedRef.current.add(key);
       variantImageQueueRef.current = variantImageQueueRef.current.then(async () => {
@@ -469,6 +626,11 @@ export const Stage: React.FC<StageProps> = ({
         const v = cfg.variants?.find((x) => x.id === variantId);
         if (!v || v.customImage || v.thumbnail || v.image || thumbInputsRef.current.modelId !== modelId) return;
         const isDefault = v.id === cfg.variants[0]?.id;
+        // No model of its own yet: no preview image (it would show the main model).
+        if (!isDefault && !v.src && !v.fileVariant) {
+          variantImageTriedRef.current.delete(key);
+          return;
+        }
         // The active variant's settings live at the top level while it is being edited.
         const isActive = v.id === (cfg.activeVariant || cfg.variants[0]?.id);
         const materials = isActive ? cfg.materials || [] : v.materials || v.materialSettings || [];
@@ -524,6 +686,8 @@ export const Stage: React.FC<StageProps> = ({
   useEffect(() => {
     if (isPreviewMode || isModelLoading || !model?.id || !resolvedSrc) return;
 
+    // An edit happened: leaving the editor before the debounce fires still saves the card image.
+    thumbDirtyRef.current = true;
     const timer = setTimeout(async () => {
       try {
         const mv = mvRef.current;
@@ -582,7 +746,7 @@ export const Stage: React.FC<StageProps> = ({
         activeVariantObj.src.trim() !== ''
       );
 
-      const targetSrc = hasCustomVariantModel ? activeVariantObj!.src : (model.src || '');
+      const targetSrc = hasCustomVariantModel ? activeVariantObj!.src : isEmptyVariant ? '' : (model.src || '');
 
       // If no model src exists (e.g. newly created project), do not display predefined model; show import screen
       if (!targetSrc) {
@@ -651,7 +815,7 @@ export const Stage: React.FC<StageProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [config.activeVariant, activeVariantObj?.id, activeVariantObj?.src, model?.id, model?.src, config.variants, projectName, model?.name]);
+  }, [config.activeVariant, activeVariantObj?.id, activeVariantObj?.src, isEmptyVariant, model?.id, model?.src, config.variants, projectName, model?.name]);
 
   const [stats, setStats] = useState({
     mb: activeVariantObj?.mb || model?.mb || 0,
@@ -970,8 +1134,8 @@ export const Stage: React.FC<StageProps> = ({
   }, [project]);
 
   const isModelImported = !!resolvedSrc;
-  const isPanActive = !isPreviewMode && (isPanMode || isCtrlPanActive);
-  const isGridVisible = !isPreviewMode && !isPanActive && isModelImported && (config.scene.ground !== undefined ? config.scene.ground : overlayToggles.grid);
+  // The grid stays during pan: pan moves the camera, so model and grid stay put.
+  const isGridVisible = !isPreviewMode && isModelImported && (config.scene.ground !== undefined ? config.scene.ground : overlayToggles.grid);
 
   // Manual drag-to-pan while the Pan tool is active. model-viewer's own built-in
   // pan gesture only triggers on a SECONDARY interaction (right-click-drag, or
@@ -1184,10 +1348,24 @@ export const Stage: React.FC<StageProps> = ({
     const half = halfDivisions * step;
     const yOffset = (config.scene.groundOffset || 0) * 0.005;
     // Ground plane placed at or slightly beneath the model base so the model is always strictly above grid
-    const y = groundY - 0.0005 + yOffset;
-    const p = modelPivotRef.current;
-    const cx = (p && Number.isFinite(p.x)) ? p.x : (bounds != null ? bounds.centerX : ((b as any)?.centerX ?? 0));
-    const cz = (p && Number.isFinite(p.z)) ? p.z : (bounds != null ? bounds.centerZ : ((b as any)?.centerZ ?? 0));
+    // model-viewer moves the model's group (scene.target) to set the camera target,
+    // so the grid lives in that group: panning then moves model and grid together,
+    // exactly like moving the camera. Bounds are in world space; convert them.
+    const holder = scene.target && typeof scene.target.add === 'function' ? scene.target : scene;
+    holder.updateMatrixWorld?.(true);
+    const base = bounds != null && holder !== scene
+      ? holder.worldToLocal(new THREE.Vector3(bounds.centerX, groundY, bounds.centerZ))
+      : { x: bounds != null ? bounds.centerX : ((b as any)?.centerX ?? 0), y: groundY, z: bounds != null ? bounds.centerZ : ((b as any)?.centerZ ?? 0) };
+    // The gap below the model must scale with it: a fixed 0.5mm gap is invisible
+    // (and so z-fights/flickers against the shadow plane) on a building- or
+    // stadium-sized environment model, while staying the same tiny 0.5mm it
+    // always was for ordinary small product models.
+    const gridEpsilon = Math.max(maxModelDim * 0.001, 0.0005);
+    const y = base.y - gridEpsilon + yOffset;
+    // The pivot is in model coordinates, the same as the holder's.
+    const p = holder !== scene ? modelPivotRef.current : null;
+    const cx = (p && Number.isFinite(p.x)) ? p.x : base.x;
+    const cz = (p && Number.isFinite(p.z)) ? p.z : base.z;
 
     const positions: number[] = [];
     for (let i = -halfDivisions; i <= halfDivisions; i++) {
@@ -1220,9 +1398,16 @@ export const Stage: React.FC<StageProps> = ({
         gridRef.current.visible = !hidden;
       }
     };
-    scene.add(grid);
+    holder.add(grid);
     gridReachRef.current = half * Math.SQRT2 + maxModelDim;
-    keepGridInsideFarPlane(mv, () => gridReachRef.current);
+    // A panned camera target sits away from the grid centre, so add that offset.
+    keepGridInsideFarPlane(mv, () => {
+      const reach = gridReachRef.current;
+      const t = panCurrentTargetRef.current;
+      const c = modelPivotRef.current;
+      if (reach <= 0 || !t || !c) return reach;
+      return reach + Math.hypot(t.x - c.x, t.y - c.y, t.z - c.z);
+    });
 
     queueModelViewerRender(mv);
   }, [config.ar.dims, config.scene.groundOffset, config.scene.mode, isGridVisible, getModelSceneBounds]);
@@ -1232,11 +1417,13 @@ export const Stage: React.FC<StageProps> = ({
   }, [updateSceneGrid]);
 
   const drawOverlayRafRef = useRef<number | null>(null);
+  const dimsGroupRef = useRef<THREE.Group | null>(null);
 
   const performDrawOverlay = useCallback(() => {
     const ovl = ovlRef.current;
     if (!ovl) return;
     if (isPreviewMode) {
+      if (dimsGroupRef.current) dimsGroupRef.current.visible = false;
       ovl.innerHTML = '';
       return;
     }
@@ -1257,7 +1444,10 @@ export const Stage: React.FC<StageProps> = ({
     if (scene) {
       scene.traverse?.((obj: any) => {
         if (obj.name === '__supermajor_3d_grid__' && obj.geometry?.attributes?.position) {
-          gridLevel = obj.geometry.attributes.position.getY(0);
+          // The grid sits in the model's group; the overlay works in world space.
+          obj.updateMatrixWorld?.(true);
+          const pos = obj.geometry.attributes.position;
+          gridLevel = obj.localToWorld(new THREE.Vector3(pos.getX(0), pos.getY(0), pos.getZ(0))).y;
         }
       });
     }
@@ -1267,8 +1457,8 @@ export const Stage: React.FC<StageProps> = ({
     const effectiveGroundY = gridLevel !== null ? gridLevel : baseGroundY;
 
     const p = modelPivotRef.current;
-    const cx = (p && Number.isFinite(p.x)) ? p.x : (bounds != null ? bounds.centerX : ((b as any)?.centerX ?? 0));
-    const cz = (p && Number.isFinite(p.z)) ? p.z : (bounds != null ? bounds.centerZ : ((b as any)?.centerZ ?? 0));
+    const cx = bounds != null ? bounds.centerX : ((p && Number.isFinite(p.x)) ? p.x : ((b as any)?.centerX ?? 0));
+    const cz = bounds != null ? bounds.centerZ : ((p && Number.isFinite(p.z)) ? p.z : ((b as any)?.centerZ ?? 0));
     const sizeX = bounds != null ? bounds.sizeX : (b ? b.x : 0.3);
     const sizeY = bounds != null ? bounds.sizeY : (b ? b.y : 0.1);
     const sizeZ = bounds != null ? bounds.sizeZ : (b ? b.z : 0.3);
@@ -1309,11 +1499,113 @@ export const Stage: React.FC<StageProps> = ({
       const y1 = effectiveGroundY + sizeY;
       const z0 = cz - sizeZ / 2;
       const z1 = cz + sizeZ / 2;
-      const ln = `stroke="${ink}" stroke-width="${isDark ? 1.4 : 1.2}" opacity=".75"`;
-      const ex = `stroke="${ink}" stroke-width="1" opacity=".3" stroke-dasharray="3 3"`;
       const mm = (v: number) => Math.round(v * 1000) + ' mm';
 
+      // Fixed 3D dimension lines rendered in Three.js with depthTest=true inside
+      // scene.target (the model's pan group) so panning moves them with the model.
+      if (scene) {
+        const holder = (scene as any).target && typeof (scene as any).target.add === 'function' ? (scene as any).target : scene;
+        holder.updateMatrixWorld?.(true);
+        const localCenter =
+          holder !== scene
+            ? holder.worldToLocal(new THREE.Vector3(cx, y0, cz))
+            : new THREE.Vector3(cx, y0, cz);
+        const lx0 = localCenter.x - sizeX / 2;
+        const lx1 = localCenter.x + sizeX / 2;
+        const ly0 = localCenter.y;
+        const ly1 = localCenter.y + sizeY;
+        const lz0 = localCenter.z - sizeZ / 2;
+        const lz1 = localCenter.z + sizeZ / 2;
+
+        if (!dimsGroupRef.current) {
+          const grp = new THREE.Group();
+          grp.name = '__supermajor_3d_dims_helper__';
+          grp.userData.noHit = true;
+          dimsGroupRef.current = grp;
+        }
+        const grp = dimsGroupRef.current;
+        if (grp.parent !== holder) {
+          holder.add(grp);
+        }
+        while (grp.children.length > 0) {
+          const child: any = grp.children[0];
+          grp.remove(child);
+          child.geometry?.dispose?.();
+          child.material?.dispose?.();
+        }
+
+        const mainPositions = [
+          lx0, ly0, lz0 - pad * 0.7, lx1, ly0, lz0 - pad * 0.7,
+          lx1 + pad * 0.7, ly0, lz1, lx1 + pad * 0.7, ly1, lz1,
+          lx0 - pad * 0.7, ly0, lz0, lx0 - pad * 0.7, ly0, lz1,
+        ];
+        const extPositions = [
+          lx0, ly0, lz0, lx0, ly0, lz0 - pad,
+          lx1, ly0, lz0, lx1, ly0, lz0 - pad,
+          lx1, ly0, lz1, lx1 + pad, ly0, lz1,
+          lx1, ly1, lz1, lx1 + pad, ly1, lz1,
+          lx0, ly0, lz0, lx0 - pad, ly0, lz0,
+          lx0, ly0, lz1, lx0 - pad, ly0, lz1,
+        ];
+
+        const lineColor = isDark ? 0xffffff : 0x333333;
+        const mainGeom = new THREE.BufferGeometry();
+        mainGeom.setAttribute('position', new THREE.Float32BufferAttribute(mainPositions, 3));
+        const mainMat = new THREE.LineBasicMaterial({
+          color: lineColor,
+          transparent: true,
+          opacity: 0.75,
+          depthTest: true,
+          depthWrite: false,
+        });
+        const mainLines = new THREE.LineSegments(mainGeom, mainMat);
+        mainLines.name = '__supermajor_3d_dims_helper__';
+        mainLines.userData.noHit = true;
+
+        const extGeom = new THREE.BufferGeometry();
+        extGeom.setAttribute('position', new THREE.Float32BufferAttribute(extPositions, 3));
+        const extMat = new THREE.LineDashedMaterial({
+          color: lineColor,
+          transparent: true,
+          opacity: 0.35,
+          dashSize: Math.max(0.01, pad * 0.12),
+          gapSize: Math.max(0.01, pad * 0.12),
+          depthTest: true,
+          depthWrite: false,
+        });
+        const extLines = new THREE.LineSegments(extGeom, extMat);
+        extLines.computeLineDistances();
+        extLines.name = '__supermajor_3d_dims_helper__';
+        extLines.userData.noHit = true;
+
+        grp.add(mainLines, extLines);
+        grp.visible = true;
+        if (mv) queueModelViewerRender(mv);
+      }
+
+      const isOccludedByModel = (pt: number[]): boolean => {
+        if (!scene || !c.eye) return false;
+        const origin = new THREE.Vector3(c.eye[0], c.eye[1], c.eye[2]);
+        const targetPt = new THREE.Vector3(pt[0], pt[1], pt[2]);
+        const dir = targetPt.clone().sub(origin);
+        const dist = dir.length();
+        if (dist <= 1e-4) return false;
+        dir.normalize();
+        const raycaster = new THREE.Raycaster(origin, dir, 0.01, dist - 0.01);
+        const hits = raycaster.intersectObjects(scene.children, true);
+        return hits.some((h) => {
+          const o: any = h.object;
+          if (!o || !o.visible || !o.isMesh) return false;
+          const n = (o.name || '').toLowerCase();
+          if (n.includes('grid') || n.includes('helper') || o.__supermajor_3d_grid__ || o.__isMaterialHighlight) {
+            return false;
+          }
+          return true;
+        });
+      };
+
       const put = (pt: number[], text: string) => {
+        if (isOccludedByModel(pt)) return '';
         const q = project(pt, c);
         if (!q) return '';
         return `<rect x="${q[0] - 38}" y="${q[1] - 10}" width="76" height="20" rx="4" fill="${
@@ -1323,18 +1615,14 @@ export const Stage: React.FC<StageProps> = ({
       };
 
       svgContent +=
-        seg([x0, y0, z0], [x0, y0, z0 - pad], c, ex) +
-        seg([x1, y0, z0], [x1, y0, z0 - pad], c, ex) +
-        seg([x0, y0, z0 - pad * 0.7], [x1, y0, z0 - pad * 0.7], c, ln) +
         put([cx, y0, z0 - pad * 0.7], mm(sizeX)) +
-        seg([x1, y0, z1], [x1 + pad, y0, z1], c, ex) +
-        seg([x1, y1, z1], [x1 + pad, y1, z1], c, ex) +
-        seg([x1 + pad * 0.7, y0, z1], [x1 + pad * 0.7, y1, z1], c, ln) +
         put([x1 + pad * 0.7, (y0 + y1) / 2, z1], mm(sizeY)) +
-        seg([x0, y0, z0], [x0 - pad, y0, z0], c, ex) +
-        seg([x0, y0, z1], [x0 - pad, y0, z1], c, ex) +
-        seg([x0 - pad * 0.7, y0, z0], [x0 - pad * 0.7, y0, z1], c, ln) +
         put([x0 - pad * 0.7, y0, cz], mm(sizeZ));
+    } else if (dimsGroupRef.current) {
+      if (dimsGroupRef.current.visible) {
+        dimsGroupRef.current.visible = false;
+        if (mv) queueModelViewerRender(mv);
+      }
     }
 
     // Animation gizmo: colored axis triad at the target object's world origin
@@ -1484,6 +1772,12 @@ export const Stage: React.FC<StageProps> = ({
     }
   }, [config.activeViewId, config.views]);
 
+  // Fall back to the built-in studio light if a downloaded environment fails to load.
+  const envFallbackTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (envFallbackTimerRef.current) window.clearTimeout(envFallbackTimerRef.current);
+  }, []);
+
   // Environment Lighting & Color-Accurate Tone Mapping
   useEffect(() => {
     const mv = mvRef.current;
@@ -1499,11 +1793,27 @@ export const Stage: React.FC<StageProps> = ({
     const isIblOn = ibl ? ibl.on : true;
     if (isIblOn) {
       const img = env.img && env.img !== '' ? env.img : 'neutral';
+      // A photographed environment is downloaded (Poly Haven): fall back to
+      // the built-in studio light if it can't be loaded.
+      if (/^https?:/i.test(img) && mv.getAttribute('environment-image') !== img) {
+        if (envFallbackTimerRef.current) window.clearTimeout(envFallbackTimerRef.current);
+        const onEnvReady = () => {
+          if (envFallbackTimerRef.current) window.clearTimeout(envFallbackTimerRef.current);
+        };
+        mv.addEventListener('environment-change', onEnvReady, { once: true });
+        envFallbackTimerRef.current = window.setTimeout(() => {
+          mv.removeEventListener('environment-change', onEnvReady);
+          if (mv.getAttribute('environment-image') !== img) return;
+          mv.setAttribute('environment-image', 'neutral');
+          mv.environmentImage = 'neutral';
+          showToast(`Couldn't load "${env.n}". Using the built-in studio light for now.`);
+        }, 20000);
+      }
       mv.setAttribute('environment-image', img);
-      const expVal = ((config.scene.exposure || 1) * (env.ev || 1)).toString();
-      mv.setAttribute('exposure', expVal);
+      const effectiveExp = (config.scene.exposure || DEFAULT_EXPOSURE) * (env.ev || 1) * autoExposureScale;
+      mv.setAttribute('exposure', effectiveExp.toString());
       mv.environmentImage = img;
-      mv.exposure = (config.scene.exposure || 1) * (env.ev || 1);
+      mv.exposure = effectiveExp;
     } else {
       // Light turned OFF via eye icon: remove environment HDR and minimize exposure
       mv.removeAttribute('environment-image');
@@ -1511,7 +1821,7 @@ export const Stage: React.FC<StageProps> = ({
       mv.environmentImage = null;
       mv.exposure = 0.04;
     }
-  }, [config.scene.envId, config.scene.exposure, config.lights]);
+  }, [config.scene.envId, config.scene.exposure, config.lights, autoExposureScale]);
 
   // Shadow & Ground Offset adjustment
   useEffect(() => {
@@ -1523,34 +1833,27 @@ export const Stage: React.FC<StageProps> = ({
     const isShadowOn = sh ? sh.on : true;
     const shadowColorHex = sh?.color || config.scene.shadowColor || '#000000';
 
-    if (config.scene.shadow && isShadowOn) {
-      const baseIntensity = config.scene.shadowIntensity ?? 1.0;
-      const rawIntensity = env.sh ? env.sh * 0.72 * baseIntensity : 0.72 * baseIntensity;
-      const shadowIntensity = Math.min(Math.max(rawIntensity, 0), 2.0).toFixed(2);
-      mv.setAttribute('shadow-intensity', shadowIntensity);
-      mv.setAttribute('shadow-softness', (config.scene.softness ?? 0.9).toString());
-      mv.shadowIntensity = parseFloat(shadowIntensity);
-      mv.shadowSoftness = config.scene.softness ?? 0.9;
-    } else {
-      mv.setAttribute('shadow-intensity', '0');
-      mv.shadowIntensity = 0;
+    const baseIntensity = config.scene.shadowIntensity ?? 1.0;
+    const rawIntensity = config.scene.shadow && isShadowOn
+      ? (env.sh ? env.sh * 0.72 * baseIntensity : 0.72 * baseIntensity)
+      : 0;
+    const nextIntensity = Number(Math.min(Math.max(rawIntensity, 0), 2.0).toFixed(2));
+    const nextSoftness = Number((config.scene.softness ?? 0.9).toFixed(2));
+
+    if (mv.shadowIntensity !== nextIntensity) {
+      mv.shadowIntensity = nextIntensity;
+    }
+    if (mv.shadowSoftness !== nextSoftness) {
+      mv.shadowSoftness = nextSoftness;
     }
 
     const applyColor = () => applyShadowColor(mv, shadowColorHex);
-
     applyColor();
     const rafId = requestAnimationFrame(applyColor);
-    const t1 = setTimeout(applyColor, 50);
-    const t2 = setTimeout(applyColor, 150);
-    const t3 = setTimeout(applyColor, 350);
-
     mv.addEventListener('load', applyColor);
 
     return () => {
       cancelAnimationFrame(rafId);
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
       mv.removeEventListener('load', applyColor);
     };
   }, [
@@ -1714,33 +2017,30 @@ export const Stage: React.FC<StageProps> = ({
     }
   }, [config.scene.autoRotate]);
 
-  // Orbit Limits
+  // Orbit Limits. The camera never goes below the floor while the ground plane
+  // is shown (looking up through the grid); with the ground off, Free orbit can
+  // go all the way round.
+  const orbitLimits = orbitLimitsFor(config.scene.limits, config.scene.ground !== false);
   useEffect(() => {
     const mv = mvRef.current;
     if (!mv) return;
-    const limitsMap: Record<string, [string, string]> = {
-      free: ['Infinity Infinity Infinity', '-Infinity -Infinity 5%'],
-      horizon: ['Infinity 100deg Infinity', '-Infinity 25deg 5%'],
-      front: ['45deg 100deg Infinity', '-45deg 25deg 5%'],
-    };
-    const lim = limitsMap[config.scene.limits || 'free'] || limitsMap.free;
-    mv.setAttribute('max-camera-orbit', lim[0]);
-    mv.setAttribute('min-camera-orbit', lim[1]);
-    mv.maxCameraOrbit = lim[0];
-    mv.minCameraOrbit = lim[1];
-  }, [config.scene.limits]);
+    mv.setAttribute('max-camera-orbit', orbitLimits.max);
+    mv.setAttribute('min-camera-orbit', orbitLimits.min);
+    mv.maxCameraOrbit = orbitLimits.max;
+    mv.minCameraOrbit = orbitLimits.min;
+  }, [orbitLimits.max, orbitLimits.min]);
 
   // Overlay sync
   useEffect(() => {
     drawOverlay();
   }, [drawOverlay, overlayToggles, isGridVisible, config.scene.mode, config.scene.groundOffset, config.ar.dims]);
 
-  // When entering Preview mode, automatically deactivate pan, grid, 3D dimensions, and origin axis
+  // Preview mode deactivates pan, 3D dimensions and origin axis, and hides the
+  // grid (isGridVisible is false while previewing, so the scene's own grid
+  // setting is left as it is). Exiting Preview brings the overlays back as
+  // they were, so the grid shows again with the model.
   const prevIsPreviewModeRef = useRef(false);
-  const onUpdateConfigRef = useRef(onUpdateConfig);
-  useEffect(() => {
-    onUpdateConfigRef.current = onUpdateConfig;
-  }, [onUpdateConfig]);
+  const togglesBeforePreviewRef = useRef<typeof overlayToggles | null>(null);
 
   useEffect(() => {
     if (isPreviewMode && !prevIsPreviewModeRef.current) {
@@ -1750,20 +2050,15 @@ export const Stage: React.FC<StageProps> = ({
       setIsPanDragging(false);
       panCurrentTargetRef.current = null;
 
-      setOverlayToggles({
-        grid: false,
-        dims: false,
-        axis: false,
+      setOverlayToggles((prev) => {
+        togglesBeforePreviewRef.current = prev;
+        return { grid: false, dims: false, axis: false };
       });
-
-      if (configRef.current.scene?.ground) {
-        onUpdateConfigRef.current((c) => ({
-          ...c,
-          scene: { ...c.scene, ground: false },
-        }));
-      }
-    } else if (!isPreviewMode) {
+    } else if (!isPreviewMode && prevIsPreviewModeRef.current) {
       prevIsPreviewModeRef.current = false;
+      const before = togglesBeforePreviewRef.current;
+      togglesBeforePreviewRef.current = null;
+      if (before) setOverlayToggles(before);
     }
   }, [isPreviewMode]);
 
@@ -1872,6 +2167,7 @@ export const Stage: React.FC<StageProps> = ({
       const targetHotspot = config.hotspots.find((h) => h.id === selectedTarget.id);
       if (targetHotspot && targetHotspot.position) {
         focusedHotspotIdRef.current = selectedTarget.id;
+        beginSmoothGlide(mv);
         const snap = originalCameraRef.current || (mv as any)?.__originalCameraState;
         if (snap?.target && snap.target !== '0m 0m 0m') {
           mv.cameraTarget = snap.target;
@@ -1887,6 +2183,14 @@ export const Stage: React.FC<StageProps> = ({
           }
         }
 
+        if (targetHotspot.cameraOrbit) {
+          // The author saved a custom camera view for this hotspot — use it.
+          if (targetHotspot.cameraTarget) mv.cameraTarget = targetHotspot.cameraTarget;
+          mv.cameraOrbit = shortestOrbit(mv, targetHotspot.cameraOrbit);
+          setIsHotspotFocused(true);
+          return;
+        }
+
         // Rotate the orbit so the camera looks at the hotspot's side. Prefer
         // the outward surface normal; fall back to the position vector for
         // models exported without normals.
@@ -1898,13 +2202,13 @@ export const Stage: React.FC<StageProps> = ({
         const dz = hasNormal ? nz : hz;
 
         if (dx === 0 && dy === 0 && dz === 0) {
-          mv.cameraOrbit = '28deg 74deg 115%';
+          mv.cameraOrbit = shortestOrbit(mv, '28deg 74deg 115%');
         } else {
           const theta = Math.atan2(dx, dz) * (180 / Math.PI);
           const horiz = Math.hypot(dx, dz) || 1e-6;
           let phi = 90 - Math.atan2(dy, horiz) * (180 / Math.PI);
           phi = Math.min(Math.max(phi, 15), 90);
-          mv.cameraOrbit = `${theta.toFixed(1)}deg ${phi.toFixed(1)}deg 115%`;
+          mv.cameraOrbit = shortestOrbit(mv, `${theta.toFixed(1)}deg ${phi.toFixed(1)}deg 115%`);
         }
         setIsHotspotFocused(true);
         // Let model-viewer interpolate to the new pose for a smooth glide —
@@ -1912,6 +2216,7 @@ export const Stage: React.FC<StageProps> = ({
       }
     } else if (isHotspotFocused) {
       focusedHotspotIdRef.current = null;
+      beginSmoothGlide(mv);
       setIsHotspotFocused(false);
       const snap = originalCameraRef.current || (mv as any)?.__originalCameraState;
       if (snap?.target && snap.target !== '0m 0m 0m') {
@@ -1927,7 +2232,7 @@ export const Stage: React.FC<StageProps> = ({
           mv.cameraTarget = 'auto auto auto';
         }
       }
-      mv.cameraOrbit = '28deg 74deg 120%';
+      mv.cameraOrbit = shortestOrbit(mv, '28deg 74deg 120%');
       // Smoothly ease back to the default framing (no jumpCameraToGoal()).
     }
   }, [selectedTarget, config.hotspots, isHotspotFocused]);
@@ -1939,6 +2244,7 @@ export const Stage: React.FC<StageProps> = ({
 
   useEffect(() => {
     lastHandledLoadSrcRef.current = null;
+    setAutoExposureScale(1);
     modelPivotRef.current = null;
     turntableBaseTransformRef.current = null;
     panCurrentTargetRef.current = null;
@@ -1979,6 +2285,7 @@ export const Stage: React.FC<StageProps> = ({
       try {
         lastHandledLoadSrcRef.current = resolvedSrc || 'loaded';
         setLoadError(null);
+        setAutoExposureScale(computeAutoExposureScale(mv));
         turntableBaseTransformRef.current = null;
         panCurrentTargetRef.current = null;
 
@@ -2069,13 +2376,13 @@ export const Stage: React.FC<StageProps> = ({
       (mv.model?.materials || []).forEach((mat: any, idx: number) => {
         if (!mat || mat.isLoaded === false) return;
         try {
-          const name = mat.name || `Material_${idx + 1}`;
+          // Keyed by position: several materials in one file can share a name.
           if (mat.pbrMetallicRoughness) {
-            initialMap.set(name, {
+            initialMap.set(initialMaterialKey(idx), {
               baseColorFactor: mat.pbrMetallicRoughness.baseColorFactor ? [...mat.pbrMetallicRoughness.baseColorFactor] : null,
               metallicFactor: mat.pbrMetallicRoughness.metallicFactor ?? 0,
               roughnessFactor: mat.pbrMetallicRoughness.roughnessFactor ?? 0.5,
-              alphaMode: mat.alphaMode || 'OPAQUE',
+              alphaMode: mat.getAlphaMode?.() || mat.alphaMode || 'OPAQUE',
               texture: mat.pbrMetallicRoughness.baseColorTexture?.texture || null,
             });
           }
@@ -2084,6 +2391,8 @@ export const Stage: React.FC<StageProps> = ({
         }
       });
       initialMaterialsRef.current = initialMap;
+      // The Materials panel reads the model's own values from here.
+      (mv as any).__initialMaterials = initialMap;
 
       if (onAvailableMaterialsChange) {
         onAvailableMaterialsChange(matNames);
@@ -2106,6 +2415,7 @@ export const Stage: React.FC<StageProps> = ({
       let sourceGeometries = 0;
       let totalPolygons = 0;
       let texturesCount = 0;
+      let drawCalls = 0;
       const seenGeometries = new Set<number>();
       const seenTextures = new Set<string>();
 
@@ -2114,6 +2424,8 @@ export const Stage: React.FC<StageProps> = ({
         modelRoot.traverse?.((obj: any) => {
           totalObjects++;
           if (obj.isMesh && obj.geometry) {
+            // Every mesh instance is drawn, once per material group.
+            drawCalls += Math.max(obj.geometry.groups?.length || 0, 1);
             if (!seenGeometries.has(obj.geometry.id)) {
               seenGeometries.add(obj.geometry.id);
               sourceGeometries++;
@@ -2149,13 +2461,46 @@ export const Stage: React.FC<StageProps> = ({
         unreferenced: 0,
       };
 
-      onModelLoaded({
-        mb: model.mb,
-        tris,
-        materials: matNames.length || 1,
-        dims,
-        detailedStats,
-      });
+      // Real counts from the loaded scene (the same count the viewport shows).
+      // At 'load' the scene graph can still be empty, so retry briefly; the
+      // file-size estimate is only used if the scene never becomes readable.
+      const loadedMaterialCount = (mv.model?.materials || []).filter((m: any) => m && m.isLoaded !== false).length;
+      const countSceneGeometry = () => {
+        const scene = getThreeScene(mv);
+        let triangles = 0;
+        let calls = 0;
+        scene?.traverse?.((o: any) => {
+          if (!o.isMesh || isNonModelMesh(o) || !o.geometry?.attributes?.position) return;
+          const pos = o.geometry.attributes.position.count;
+          triangles += Math.floor((o.geometry.index ? o.geometry.index.count : pos) / 3);
+          calls += Math.max(o.geometry.groups?.length || 0, 1);
+        });
+        return { triangles, calls };
+      };
+      const reportStats = (triangles: number, calls: number) => {
+        const realTris = triangles > 0 ? triangles : tris;
+        setStats({ mb: model.mb, tris: realTris });
+        onModelLoaded({
+          mb: model.mb,
+          tris: realTris,
+          materials: loadedMaterialCount || matNames.length || 1,
+          drawCalls: calls || drawCalls || undefined,
+          dims,
+          detailedStats: { ...detailedStats, polygons: triangles > 0 ? triangles : detailedStats.polygons },
+        });
+      };
+      const firstCount = countSceneGeometry();
+      reportStats(firstCount.triangles || totalPolygons, firstCount.calls);
+      if (firstCount.triangles === 0) {
+        let attempts = 0;
+        const retry = () => {
+          if (mvRef.current !== mv) return; // another model has loaded since
+          const next = countSceneGeometry();
+          if (next.triangles > 0) reportStats(next.triangles, next.calls);
+          else if (++attempts < 15) window.setTimeout(retry, 200);
+        };
+        window.setTimeout(retry, 200);
+      }
 
       if (mv.availableAnimations) {
         setAvailableAnimations(mv.availableAnimations);
@@ -2299,19 +2644,28 @@ export const Stage: React.FC<StageProps> = ({
     const mv = mvRef.current;
     if (!mv) return;
 
+    const hasAnimatedExplode = Boolean(
+      (config.animation?.playing || selectedTarget.t === 'anim') &&
+      stageActiveClipRef.current?.tracks?.some((t: any) => t.property === 'scene.explode')
+    );
+
     const handleExplode = () => {
-      applyModelExplode(mv, config.scene.explode ?? 0);
+      if (!hasAnimatedExplode) {
+        applyModelExplode(mv, config.scene.explode ?? 0);
+      }
       applyVisibility();
       removeMaterialHighlight(mv);
     };
 
     mv.addEventListener('load', handleExplode);
-    applyModelExplode(mv, config.scene.explode ?? 0);
+    if (!hasAnimatedExplode) {
+      applyModelExplode(mv, config.scene.explode ?? 0);
+    }
 
     return () => {
       mv.removeEventListener('load', handleExplode);
     };
-  }, [config.scene.explode, resolvedSrc, applyVisibility]);
+  }, [config.scene.explode, resolvedSrc, applyVisibility, config.animation?.playing, selectedTarget.t]);
 
   // When a particular material is clicked / selected in material settings:
   // 1. Move camera smoothly to that material's 3D position
@@ -2413,6 +2767,13 @@ export const Stage: React.FC<StageProps> = ({
     let lastThrottledUpdate = performance.now();
 
     const animateLoop = (now: number) => {
+      // The open timeline plays the clip itself; running a second loop here
+      // would fight it over the time.
+      if (isTimelineDrivingPlayback()) {
+        if (isPlayingRef.current) animationRafRef.current = requestAnimationFrame(animateLoop);
+        lastTimestamp = now;
+        return;
+      }
       const clip = stageActiveClipRef.current;
       if (!clip) {
         if (isPlayingRef.current) {
@@ -2476,7 +2837,9 @@ export const Stage: React.FC<StageProps> = ({
       animationRafRef.current = requestAnimationFrame(animateLoop);
     } else {
       const clip = stageActiveClipRef.current;
-      if (clip) {
+      // A paused clip's pose is only shown while the Animation panel is open;
+      // everywhere else (and in screenshots and exports) the model is at rest.
+      if (clip && selectedTarget.t === 'anim') {
         applyAnimationEvaluations(mv, clip, animConfig.time || 0);
       } else {
         resetModelTransforms(mv);
@@ -2490,6 +2853,7 @@ export const Stage: React.FC<StageProps> = ({
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    selectedTarget.t,
     config.animation?.playing,
     config.animation?.activeClipId,
     config.animation?.clip,
@@ -2587,6 +2951,31 @@ export const Stage: React.FC<StageProps> = ({
     onRecordingEnd();
   };
 
+  // Draws a recorded frame onto the viewport's recording preview, fitted
+  // inside it (letterboxed in the scene's background colour).
+  const recordPreviewRef = useRef<HTMLCanvasElement | null>(null);
+  const drawRecordPreview = (frame: HTMLCanvasElement, bg: string) => {
+    const canvas = recordPreviewRef.current;
+    const well = wellRef.current;
+    if (!canvas || !well || !frame.width || !frame.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(well.clientWidth * dpr));
+    const h = Math.max(1, Math.round(well.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    const scale = Math.min(w / frame.width, h / frame.height);
+    const dw = frame.width * scale;
+    const dh = frame.height * scale;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(frame, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  };
+
   const handleRecordWithPreset = async (preset: VideoPreset) => {
     const mv = mvRef.current;
     if (!mv || isRecording) return;
@@ -2605,6 +2994,11 @@ export const Stage: React.FC<StageProps> = ({
         showToast('Canvas stream not available for recording');
         return;
       }
+
+      // Checking which codec this browser can encode can take a moment, so
+      // it runs before the live canvas is resized for recording (the
+      // viewport would show a blank or stretched frame meanwhile).
+      const encoding = await pickTurntableEncoding(videoFormat, preset.width, preset.height);
 
       // Background fill color matching stage scene
       const getBgColor = () => {
@@ -2664,7 +3058,7 @@ export const Stage: React.FC<StageProps> = ({
                 threeRenderer.autoClear = origAutoClear;
               }
               if (camera) {
-                camera.aspect = origAspect;
+                restoreCaptureAspect(camera, origAspect);
                 camera.updateProjectionMatrix();
               }
               queueModelViewerRender(mv);
@@ -2683,9 +3077,9 @@ export const Stage: React.FC<StageProps> = ({
           threeRenderer.setRenderTarget(null);
           threeRenderer.autoClear = true;
           threeRenderer.toneMapping = scene.toneMapping ?? THREE.NeutralToneMapping;
-          const exposure = typeof scene.exposure === 'number' && !Number.isNaN(scene.exposure) ? scene.exposure : 1.0;
+          const exposure = typeof scene.exposure === 'number' && !Number.isNaN(scene.exposure) ? scene.exposure : DEFAULT_EXPOSURE;
           threeRenderer.toneMappingExposure = exposure * 1.3;
-          camera.aspect = preset.width / preset.height;
+          setCaptureAspect(camera, preset.width / preset.height);
           camera.updateProjectionMatrix();
 
           // Render shadow map once up-front so it stays perfectly stable on the floor
@@ -2743,7 +3137,37 @@ export const Stage: React.FC<StageProps> = ({
         initialOffset.subVectors(initialPos, pivotLocal);
       }
 
+      // Contact shadow for a turning model. model-viewer sizes the shadow to the
+      // model's bounding box at its starting angle; a long model (a scooter)
+      // sweeps out of that box as it turns, so the shadow gets cut off in a
+      // hard-edged rectangle. model-viewer already has the fix for moving
+      // models: a square shadow area as big as the model's longest side,
+      // re-rendered every frame. Switch to that for the recording, and put the
+      // normal shadow back afterwards.
+      const shadowScene: any = [scene, threeScene, getThreeScene(mv)].find(
+        (sc: any) => sc && sc.shadow && typeof sc.updateShadow === 'function' && sc.boundingBox && sc.size
+      ) || null;
+      if (shadowScene) {
+        try {
+          shadowScene.boundsAndShadowDirty = false;
+          shadowScene.shadow.setScene(
+            { animationNames: ['turntable'], boundingBox: shadowScene.boundingBox, size: shadowScene.size },
+            shadowScene.shadowSoftness,
+            'bottom'
+          );
+          shadowScene.shadow.needsUpdate = true;
+        } catch {}
+      }
+      const restoreShadow = () => {
+        if (!shadowScene) return;
+        try {
+          shadowScene.updateShadow();
+          shadowScene.queueShadowRender?.();
+        } catch {}
+      };
+
       const restoreModelTransform = () => {
+        restoreShadow();
         if (modelRoot) {
           modelRoot.position.copy(initialPos);
           modelRoot.quaternion.copy(initialQuat);
@@ -2797,7 +3221,7 @@ export const Stage: React.FC<StageProps> = ({
           threeRenderer.setViewport(0, 0, preset.width, preset.height);
           threeRenderer.setScissor(0, 0, preset.width, preset.height);
           threeRenderer.setScissorTest(false);
-          camera.aspect = preset.width / preset.height;
+          setCaptureAspect(camera, preset.width / preset.height);
           camera.updateProjectionMatrix();
           threeRenderer.render(scene, camera);
           relayCtx.drawImage(canvas3D, 0, 0, preset.width, preset.height);
@@ -2819,7 +3243,72 @@ export const Stage: React.FC<StageProps> = ({
             relayCtx.drawImage(liveCanvas, sx, sy, sSW, sSH, 0, 0, preset.width, preset.height);
           }
         }
+        drawRecordPreview(relayCanvas, getBgColor());
       };
+      // No leftover frame from an earlier recording.
+      if (recordPreviewRef.current) recordPreviewRef.current.width = 0;
+
+      const saveVideo = (blob: Blob, ext: string) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const slugify = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        const cleanModelName = slugify(model.name || 'model') || 'model';
+        const cleanProjectName = slugify(projectName || model.pname || '');
+        const baseName =
+          cleanProjectName && cleanProjectName !== cleanModelName
+            ? `${cleanProjectName}_${cleanModelName}`
+            : cleanModelName;
+        a.download = `${baseName}_${preset.key}_360_turntable.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showToast(`${preset.label} turntable video saved!`);
+      };
+
+      // Frame-by-frame encoding (WebCodecs) where the browser has it: every
+      // frame of the turn is encoded, however long each takes to render.
+      // MediaRecorder (below) records in real time and drops frames whenever
+      // the encoder can't keep up, which left high-resolution videos frozen
+      // or jumping; it remains the fallback for browsers without WebCodecs.
+      if (encoding) {
+        if (encoding.ext !== videoFormat) {
+          showToast(`${videoFormat.toUpperCase()} recording isn't supported in this browser — saved as ${encoding.ext.toUpperCase()} instead.`);
+        }
+        recordCancelRef.current = false;
+        mediaRecorderRef.current = null;
+        // The preview shows the first frame as soon as recording starts.
+        applyTurntableProgress(0);
+        captureFrame();
+        onRecordingStart(preset.label);
+        setRecordingSeconds(0);
+        showToast(`Recording ${durationSeconds}s 360° turntable at ${preset.label}...`);
+        let result: Awaited<ReturnType<typeof encodeTurntable>>;
+        try {
+          result = await encodeTurntable(encoding, {
+            canvas: relayCanvas,
+            fps: exportFps,
+            totalFrames,
+            drawFrame: (i) => {
+              applyTurntableProgress(i / totalFrames);
+              captureFrame();
+            },
+            isCancelled: () => recordCancelRef.current,
+            onProgress: (done) => setRecordingSeconds(Math.min(durationSeconds, Math.floor(done / exportFps))),
+          });
+        } finally {
+          restoreModelTransform();
+          restoreRendererState();
+          restoreGridObjects();
+        }
+        // Null: stopped from the panel, which already ended the recording.
+        if (result) {
+          saveVideo(result.blob, result.ext);
+          onRecordingEnd();
+        }
+        return;
+      }
 
       // Format & codec negotiation
       const formatMimeCandidates: Record<'webm' | 'mp4', string[]> = {
@@ -2827,14 +3316,16 @@ export const Stage: React.FC<StageProps> = ({
         mp4: ['video/mp4;codecs=h264', 'video/mp4;codecs=avc1.42E01E', 'video/mp4'],
       };
       const isTypeSupported = (m: string) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(m);
-      let supportedMime = formatMimeCandidates[videoFormat]?.find(isTypeSupported);
-      let actualFormat: 'webm' | 'mp4' = videoFormat;
+      // MediaRecorder can't write MOV, so a MOV request falls back to MP4 here.
+      const recorderFormat: 'webm' | 'mp4' = videoFormat === 'webm' ? 'webm' : 'mp4';
+      let supportedMime = formatMimeCandidates[recorderFormat]?.find(isTypeSupported);
+      let actualFormat: 'webm' | 'mp4' = recorderFormat;
       if (!supportedMime) {
         supportedMime = formatMimeCandidates.webm.find(isTypeSupported) || 'video/webm';
         actualFormat = 'webm';
-        if (videoFormat === 'mp4') {
-          showToast("MP4 recording isn't supported in this browser — saved as WebM instead.");
-        }
+      }
+      if (actualFormat !== videoFormat) {
+        showToast(`${videoFormat.toUpperCase()} recording isn't supported in this browser — saved as ${actualFormat.toUpperCase()} instead.`);
       }
 
       const captureStreamFn = relayCanvas.captureStream || (relayCanvas as any).mozCaptureStream;
@@ -2918,22 +3409,7 @@ export const Stage: React.FC<StageProps> = ({
             }
           }
 
-          const url = URL.createObjectURL(finalBlob);
-          const a = document.createElement('a');
-          a.href = url;
-          const slugify = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-          const cleanModelName = slugify(model.name || 'model') || 'model';
-          const cleanProjectName = slugify(projectName || model.pname || '');
-          const baseName =
-            cleanProjectName && cleanProjectName !== cleanModelName
-              ? `${cleanProjectName}_${cleanModelName}`
-              : cleanModelName;
-          a.download = `${baseName}_${preset.key}_360_turntable.${actualFormat}`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(url), 5000);
-          showToast(`${preset.label} turntable video saved!`);
+          saveVideo(finalBlob, actualFormat);
         } else {
           showToast('No video frames recorded');
         }
@@ -3035,8 +3511,9 @@ export const Stage: React.FC<StageProps> = ({
     }
 
     if (req.action === 'start' && req.presetKey && !isRecording && countdownTimerRef.current === null) {
-      const preset = VIDEO_PRESETS.find((p) => p.key === req.presetKey);
-      if (!preset) return;
+      const well = wellRef.current;
+      const dims = videoSize(req.presetKey, req.ratio || '16:9', well?.clientWidth, well?.clientHeight);
+      const preset: VideoPreset = { key: `${req.presetKey}_${(req.ratio || '16:9').replace(':', 'x')}`, label: dims.label, width: dims.width, height: dims.height };
 
       let secondsLeft = 3;
       onCountdownTick(secondsLeft);
@@ -3064,19 +3541,37 @@ export const Stage: React.FC<StageProps> = ({
   // performs the actual GPU capture when asked to via `screenshotRequest`.
 
 
+  // Set at once (a state update only lands on the next render), so a second
+  // click during a long capture can't start another export.
+  const captureInFlightRef = useRef(false);
   const handleTakeScreenshotWithPreset = async (preset: ScreenshotPreset) => {
     const mv = mvRef.current;
-    if (!mv || isCapturingScreenshot) return;
+    if (!mv || isCapturingScreenshot || captureInFlightRef.current) return;
+    captureInFlightRef.current = true;
 
     onScreenshotCaptureStart(preset.name);
+    // Let the "Saving…" state paint before the heavy render starts.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
     try {
       const wellEl = wellRef.current;
       const vWidth = wellEl ? wellEl.clientWidth : window.innerWidth;
       const vHeight = wellEl ? wellEl.clientHeight : window.innerHeight;
-      const { width: targetW, height: targetH } = preset.calcSize(vWidth, vHeight);
+      const { width: outW, height: outH } = preset.calcSize(vWidth, vHeight);
+      // Supersampling: render at up to 2× the saved size, then scale down with
+      // high-quality filtering. Edges come out smooth (no jaggies) and fine
+      // detail and textures stay crisp, at every size. Capped so the render
+      // never goes past 8192 px on its long side.
+      const SUPERSAMPLE_MAX_EDGE = 8192;
+      // Small outputs get a bigger boost (up to 4×) because they are cheap to
+      // render and are the ones that otherwise look jagged and soft: the aim
+      // is to always render the long side at roughly 2400 px or more.
+      const wantedSupersample = Math.min(4, Math.max(2, 2400 / Math.max(outW, outH)));
+      const supersample = Math.max(1, Math.min(wantedSupersample, SUPERSAMPLE_MAX_EDGE / Math.max(outW, outH)));
+      const targetW = Math.round(outW * supersample);
+      const targetH = Math.round(outH * supersample);
 
-      showToast(`Rendering ${preset.name} (${targetW} × ${targetH})...`);
+      showToast(`Rendering ${preset.name} (${outW} × ${outH})...`);
 
       // Temporarily remove material selection highlight so it doesn't appear in the screenshot
       const highlightedMaterial =
@@ -3207,12 +3702,12 @@ export const Stage: React.FC<StageProps> = ({
           const singleShotH = fitsInSinglePass ? targetH : renderH;
 
           try {
-            camera.aspect = targetW / targetH;
+            setCaptureAspect(camera, targetW / targetH);
             threeRenderer.setPixelRatio(1);
             threeRenderer.setRenderTarget(null);
             threeRenderer.autoClear = true;
             threeRenderer.toneMapping = scene.toneMapping ?? THREE.NeutralToneMapping;
-            const exposure = typeof scene.exposure === 'number' && !Number.isNaN(scene.exposure) ? scene.exposure : 1.0;
+            const exposure = typeof scene.exposure === 'number' && !Number.isNaN(scene.exposure) ? scene.exposure : DEFAULT_EXPOSURE;
             threeRenderer.toneMappingExposure = exposure * 1.3;
 
             // Shadow maps depend on the light's own view, not the tile being
@@ -3293,7 +3788,7 @@ export const Stage: React.FC<StageProps> = ({
             threeRenderer.toneMapping = origToneMapping;
             threeRenderer.toneMappingExposure = origToneMappingExposure;
             threeRenderer.autoClear = origAutoClear;
-            camera.aspect = origAspect;
+            restoreCaptureAspect(camera, origAspect);
             camera.updateProjectionMatrix();
           }
         }
@@ -3310,14 +3805,14 @@ export const Stage: React.FC<StageProps> = ({
               samples: 4,
             });
 
-            camera.aspect = renderW / renderH;
+            setCaptureAspect(camera, renderW / renderH);
             camera.updateProjectionMatrix();
 
             threeRenderer.setRenderTarget(renderTarget);
             threeRenderer.setViewport(0, 0, renderW, renderH);
             threeRenderer.clear();
             threeRenderer.toneMapping = scene.toneMapping ?? THREE.NeutralToneMapping;
-            const exposure = typeof scene.exposure === 'number' && !Number.isNaN(scene.exposure) ? scene.exposure : 1.0;
+            const exposure = typeof scene.exposure === 'number' && !Number.isNaN(scene.exposure) ? scene.exposure : DEFAULT_EXPOSURE;
             threeRenderer.toneMappingExposure = exposure * 1.3;
 
             if (typeof scene.renderShadow === 'function') {
@@ -3353,7 +3848,7 @@ export const Stage: React.FC<StageProps> = ({
             console.warn('WebGLRenderTarget render error:', rtErr);
           } finally {
             threeRenderer.setRenderTarget(null);
-            camera.aspect = origAspect;
+            restoreCaptureAspect(camera, origAspect);
             camera.updateProjectionMatrix();
             if (renderTarget) renderTarget.dispose();
           }
@@ -3418,10 +3913,43 @@ export const Stage: React.FC<StageProps> = ({
         return;
       }
 
+      // Scale the supersampled render down to the saved size. Halving in steps
+      // (then one last exact step) keeps the downscale sharp and alias-free.
+      if (supersample > 1) {
+        const atFullRender = finalCanvas.width === targetW && finalCanvas.height === targetH;
+        const destW = atFullRender ? outW : Math.max(1, Math.round(finalCanvas.width / supersample));
+        const destH = atFullRender ? outH : Math.max(1, Math.round(finalCanvas.height / supersample));
+        let src: HTMLCanvasElement = finalCanvas;
+        while (src.width / 2 >= destW * 1.0001 && src.height / 2 >= destH * 1.0001) {
+          const half = document.createElement('canvas');
+          half.width = Math.round(src.width / 2);
+          half.height = Math.round(src.height / 2);
+          const hctx = half.getContext('2d');
+          if (!hctx) break;
+          hctx.imageSmoothingEnabled = true;
+          hctx.imageSmoothingQuality = 'high';
+          hctx.drawImage(src, 0, 0, half.width, half.height);
+          src = half;
+        }
+        if (src.width !== destW || src.height !== destH) {
+          const last = document.createElement('canvas');
+          last.width = destW;
+          last.height = destH;
+          const lctx = last.getContext('2d');
+          if (lctx) {
+            lctx.imageSmoothingEnabled = true;
+            lctx.imageSmoothingQuality = 'high';
+            lctx.drawImage(src, 0, 0, destW, destH);
+            src = last;
+          }
+        }
+        finalCanvas = src;
+      }
+
       // Encode into the user-selected output format. Every render path above
       // always produces a lossless finalCanvas first — format conversion is a
       // pure last-mile step, so it's identical across every resolution preset.
-      const isJpegFormat = screenshotFormat === 'jpg' || screenshotFormat === 'jpeg';
+      const isJpegFormat = screenshotFormat === 'jpg';
       let outputCanvas: HTMLCanvasElement = finalCanvas;
       if (isJpegFormat && transparentScreenshot) {
         // JPEG has no alpha channel — encoding a transparent canvas straight
@@ -3442,26 +3970,42 @@ export const Stage: React.FC<StageProps> = ({
 
       let finalBlob: Blob | null = null;
       let fileExt: string = screenshotFormat;
+      let fellBackToPng = false;
 
       if (screenshotFormat === 'svg') {
         const pngDataUrl = outputCanvas.toDataURL('image/png');
-        const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${outputCanvas.width}" height="${outputCanvas.height}" viewBox="0 0 ${outputCanvas.width} ${outputCanvas.height}"><image width="${outputCanvas.width}" height="${outputCanvas.height}" href="${pngDataUrl}"/></svg>`;
-        finalBlob = new Blob([svgMarkup], { type: 'image/svg+xml' });
+        const w = outputCanvas.width;
+        const h = outputCanvas.height;
+        // Standalone SVG that desktop apps (Illustrator, Inkscape, Figma, file
+        // previews) can open: XML declaration, and the image referenced with
+        // xlink:href as well as href, since many non-browser apps only read
+        // the older xlink form.
+        const svgMarkup =
+          `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n` +
+          `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" ` +
+          `width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n` +
+          `<image x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" ` +
+          `xlink:href="${pngDataUrl}" href="${pngDataUrl}"/>\n` +
+          `</svg>\n`;
+        finalBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
       } else {
-        const mimeType = screenshotFormat === 'webp' ? 'image/webp' : isJpegFormat ? 'image/jpeg' : 'image/png';
-        const qualityMap: Record<string, number> = {
-          standard: 0.85,
-          '2x': 0.92,
-          uhd: 0.96,
-          '4k': 0.98,
-          '8k': 1.0,
-        };
-        const quality = (screenshotFormat === 'webp' || isJpegFormat)
-          ? (qualityMap[preset.key] ?? 0.95)
+        const mimeType =
+          screenshotFormat === 'webp' ? 'image/webp'
+          : screenshotFormat === 'avif' ? 'image/avif'
+          : isJpegFormat ? 'image/jpeg'
+          : 'image/png';
+        // Maximum quality for every lossy format (JPG, WEBP, AVIF). Nothing is
+        // compressed harder to save space, so large snaps keep every detail and
+        // the file is as big as it needs to be (often several MB). PNG is
+        // lossless by nature.
+        const quality = (screenshotFormat === 'webp' || screenshotFormat === 'avif' || isJpegFormat)
+          ? 1
           : undefined;
         finalBlob = await new Promise<Blob | null>((resolve) => outputCanvas.toBlob(resolve, mimeType, quality));
         if (finalBlob && finalBlob.type === 'image/png' && mimeType !== 'image/png') {
+          // The browser can't encode this format (e.g. AVIF in most browsers).
           fileExt = 'png';
+          fellBackToPng = true;
         }
       }
 
@@ -3471,9 +4015,9 @@ export const Stage: React.FC<StageProps> = ({
       }
       blob = finalBlob;
 
-      if (actualW !== targetW || actualH !== targetH) {
+      if (finalCanvas.width < outW - 1 || finalCanvas.height < outH - 1) {
         showToast(
-          `This device couldn't render the full ${targetW}×${targetH} — saved at the largest size it could manage (${actualW}×${actualH}) instead.`
+          `This device couldn't render the full ${outW}×${outH} — saved at the largest size it could manage (${finalCanvas.width}×${finalCanvas.height}) instead.`
         );
       }
 
@@ -3497,11 +4041,16 @@ export const Stage: React.FC<StageProps> = ({
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 3000);
 
-      showToast(`${preset.name} screenshot saved!`);
+      showToast(
+        fellBackToPng
+          ? `${screenshotFormat.toUpperCase()} isn't supported in this browser — saved as PNG instead.`
+          : `${preset.name} screenshot saved!`
+      );
     } catch (err) {
       console.error('Screenshot capture error:', err);
       showToast('Failed to take screenshot');
     } finally {
+      captureInFlightRef.current = false;
       onScreenshotCaptureEnd();
     }
   };
@@ -3512,10 +4061,17 @@ export const Stage: React.FC<StageProps> = ({
   // pipeline actually lives.
   useEffect(() => {
     if (!screenshotRequest) return;
-    const preset = SCREENSHOT_PRESETS.find((p) => p.key === screenshotRequest.presetKey);
-    if (preset) {
-      handleTakeScreenshotWithPreset(preset);
-    }
+    const sizeKey = screenshotRequest.presetKey as SnapSize;
+    const ratio = screenshotRequest.ratio || 'original';
+    const sizeLabel = SNAP_SIZES.find((s) => s.id === sizeKey)?.label || sizeKey;
+    const preset: ScreenshotPreset = {
+      key: sizeKey,
+      name: ratio === 'original' ? sizeLabel : `${sizeLabel} ${ratio}`,
+      badge: '',
+      desc: '',
+      calcSize: (vw, vh) => snapSize(sizeKey, ratio, vw, vh),
+    };
+    handleTakeScreenshotWithPreset(preset);
     onScreenshotRequestHandled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screenshotRequest]);
@@ -3535,17 +4091,34 @@ export const Stage: React.FC<StageProps> = ({
   const handleDeleteModel = useCallback(() => {
     setContextMenuPos(null);
     if (onDeleteModel) {
-      onDeleteModel();
-      showToast('Model deleted');
+      onDeleteModel(); // shows its own "Model deleted" message
     } else if (resolvedSrc) {
       setResolvedSrc('');
       showToast('Model deleted');
     }
   }, [resolvedSrc, onDeleteModel]);
 
+  // A right-button press is a pan drag until released; the context menu opens
+  // only for a right click that didn't move. (Some systems fire 'contextmenu'
+  // on press, before any drag, so it may have to wait for the release.)
+  const rightDragRef = useRef<{ x: number; y: number; moved: boolean; pending: { x: number; y: number } | null } | null>(null);
+  const openContextMenuAt = useCallback((clientX: number, clientY: number) => {
+    const menuWidth = 220;
+    const menuHeight = 190;
+    const x = Math.min(clientX, window.innerWidth - menuWidth - 16);
+    const y = Math.min(clientY, window.innerHeight - menuHeight - 16);
+    setContextMenuPos({ x: Math.max(12, x), y: Math.max(12, y) });
+  }, []);
+
   const handleContextMenu = useCallback((e: React.MouseEvent | MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+
+    // Right button still held: decide on release.
+    if (rightDragRef.current) {
+      if (!rightDragRef.current.moved) rightDragRef.current.pending = { x: e.clientX, y: e.clientY };
+      return;
+    }
 
     // If user dragged more than 15px with right mouse button, don't open context menu
     if (rightClickStartPos.current) {
@@ -3557,12 +4130,8 @@ export const Stage: React.FC<StageProps> = ({
       if (dist > 15) return;
     }
 
-    const menuWidth = 220;
-    const menuHeight = 190;
-    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 16);
-    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 16);
-    setContextMenuPos({ x: Math.max(12, x), y: Math.max(12, y) });
-  }, []);
+    openContextMenuAt(e.clientX, e.clientY);
+  }, [openContextMenuAt]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -3722,36 +4291,8 @@ export const Stage: React.FC<StageProps> = ({
       return;
     }
 
-    // --- A hotspot is selected: clicking the model MOVES that hotspot to the
-    // clicked 3D surface point and refreshes its stored X/Y/Z coordinates. Other
-    // hotspots and all model settings are left untouched. ---
-    if (!isPanMode && selectedTarget.t === 'hotspot' && selectedTarget.id) {
-      const hit = resolveSurfaceHit(e.clientX, e.clientY);
-      if (!hit) return; // clicked empty space — leave the hotspot where it is
-      const targetId = selectedTarget.id;
-      onUpdateConfig((c) => ({
-        ...c,
-        hotspots: c.hotspots.map((item) =>
-          item.id === targetId
-            ? { ...item, position: hit.position, normal: hit.normal }
-            : item
-        ),
-      }));
-      if (typeof (mv as any).updateHotspot === 'function') {
-        const hItem = config.hotspots.find((x) => x.id === targetId);
-        if (hItem) {
-          try {
-            (mv as any).updateHotspot({
-              name: `hotspot-${targetId}`,
-              position: getHotspotRenderPosition({ ...hItem, position: hit.position, normal: hit.normal }),
-              normal: hit.normal,
-            });
-          } catch {}
-        }
-      }
-      showToast('Hotspot moved to clicked position');
-      return;
-    }
+    // A placed hotspot is locked in position: clicking the model never moves it.
+    // To change a position, delete the hotspot and place a new one.
 
     // Direct mesh surface clicked -> select / toggle material
     if (!isPanMode && typeof mv.materialFromPoint === 'function') {
@@ -3817,7 +4358,7 @@ export const Stage: React.FC<StageProps> = ({
   // an Object3D directly (gizmo drag) we must flag its ModelScene dirty, or the
   // change never reaches the screen.
   const nudgeViewportRender = useCallback(() => {
-    if (mvRef.current) queueModelViewerRender(mvRef.current);
+    if (mvRef.current) refreshModelViewerShadow(mvRef.current);
   }, []);
 
   // Apply one pointer-drag delta (in screen pixels) to the gizmo target object.
@@ -3927,11 +4468,9 @@ export const Stage: React.FC<StageProps> = ({
   // Unified Pan Controller:
   // Handles all pan inputs (matching modelviewer.dev & Blender):
   // 1. Pan tool button active (isPanMode) -> Drag to pan
-  // 2. Control + mouse click (whether left or right) -> Drag to pan
-  // 3. Shift + Middle Mouse Button (MMB) + Drag
-  // 4. Shift + Left Mouse Button (LMB) + Drag
-  // 5. Middle Mouse Button (MMB) + Drag
-  // 6. Right Mouse Button (RMB) + Drag
+  // 2. Ctrl or Shift + drag (any button)
+  // 3. Middle Mouse Button (MMB) + Drag
+  // 4. Right Mouse Button (RMB) + Drag (a plain right click still opens the context menu)
   useEffect(() => {
     const well = wellRef.current;
     if (!well) return;
@@ -4176,7 +4715,13 @@ export const Stage: React.FC<StageProps> = ({
       }
 
       // --- 2. Pan Drag ---
-      const isPan = isPanMode || e.ctrlKey;
+      // Pan tool, Ctrl or Shift + drag, middle-button drag, right-button drag.
+      // A plain left drag orbits (model-viewer).
+      if (e.button === 2) {
+        rightClickStartPos.current = { x: e.clientX, y: e.clientY };
+        rightDragRef.current = { x: e.clientX, y: e.clientY, moved: false, pending: null };
+      }
+      const isPan = isPanMode || e.ctrlKey || e.shiftKey || e.button === 1 || e.button === 2;
 
       if (!isPan) return;
 
@@ -4215,10 +4760,15 @@ export const Stage: React.FC<StageProps> = ({
         const dy = ev.clientY - startY;
         startX = ev.clientX;
         startY = ev.clientY;
+        const rd = rightDragRef.current;
+        if (rd && !rd.moved && Math.hypot(ev.clientX - rd.x, ev.clientY - rd.y) > 6) rd.moved = true;
         applyPanDelta(dx, dy);
       };
 
       const handlePointerUpCapture = (ev: PointerEvent) => {
+        const rd = rightDragRef.current;
+        rightDragRef.current = null;
+        if (rd && !rd.moved && rd.pending) openContextMenuAt(rd.pending.x, rd.pending.y);
         if (isDragging) {
           isDragging = false;
           setIsPanDragging(false);
@@ -4305,7 +4855,7 @@ export const Stage: React.FC<StageProps> = ({
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isPanMode, applyPanDelta, isModelImported, isPreviewMode, onUpdateConfig, overlayToggles.axis, getModelViewerThreePipeline, isPanDragging, isCtrlPanActive, isPlacingHotspot, drawOverlay]);
+  }, [isPanMode, applyPanDelta, isModelImported, isPreviewMode, onUpdateConfig, overlayToggles.axis, getModelViewerThreePipeline, isPanDragging, isCtrlPanActive, isPlacingHotspot, drawOverlay, openContextMenuAt]);
 
   const toggleTool = (toolKey: 'grid' | 'dims' | 'axis' | 'wireframe' | 'xray') => {
     if (isPreviewMode) return;
@@ -4325,19 +4875,28 @@ export const Stage: React.FC<StageProps> = ({
     }
   };
 
+  // Light or dark viewport chrome (toolbar icons etc.). A gradient is judged by
+  // its own colours, so a light gradient gets dark icons whatever mode was
+  // left over from an earlier background.
+  const isGradientBg = /gradient\(/.test(config.scene.bg || '');
+  const wellIsDark = isGradientBg ? isGradientDark(config.scene.bg || '') : config.scene.mode === 'dark';
+
   return (
     <div className="stage">
       <div
         ref={wellRef}
-        className={`well ${config.scene.mode === 'dark' ? 'dark' : ''} ${
+        className={`well ${wellIsDark ? 'dark' : ''} ${isGradientBg && !wellIsDark ? 'grad' : ''} ${
           isPlacingHotspot ? 'placing' : ''
         } ${isPanMode || isCtrlPanActive ? 'panning' : ''}`}
         style={{
+          ...(isPseudoFullscreen
+            ? { position: 'fixed', inset: 0, zIndex: 10000, width: '100vw', height: '100dvh', borderRadius: 0 } as React.CSSProperties
+            : null),
           background: config.scene.bg === 'transparent'
             ? 'repeating-conic-gradient(#f0f0f0 0% 25%, #ffffff 0% 50%) 50% / 16px 16px'
             : config.scene.bg === 'environment'
             ? (ENVS.find((e) => e.id === config.scene.envId) || ENVS[0]).b
-            : isDefaultSceneBg(config.scene.bg) && config.scene.mode !== 'dark'
+            : isDefaultSceneBg(config.scene.bg, config.scene.bgType) && config.scene.mode !== 'dark'
             ? STUDIO_BACKDROP
             : sceneSolidBg(config.scene),
           cursor: isPanDragging ? 'grabbing' : (isPanMode || isCtrlPanActive) ? 'grab' : isPlacingHotspot ? 'crosshair' : 'default',
@@ -4354,7 +4913,14 @@ export const Stage: React.FC<StageProps> = ({
           e.preventDefault();
           e.stopPropagation();
           const file = e.dataTransfer.files?.[0];
-          if (file && (file.name.endsWith('.glb') || file.name.endsWith('.gltf')) && onImportFile) {
+          if (!file) return;
+          if (!/\.(glb|gltf)$/i.test(file.name)) {
+            const proj = projects?.find((p) => p.id === model?.pid || (projectName && p.name === projectName));
+            const projectColor = proj?.tint ? ('var(--' + proj.tint + ', var(--accent, #C05621))') : 'var(--accent, #C05621)';
+            showUnsupportedModal(file.name, projectColor);
+            return;
+          }
+          if (onImportFile) {
             onImportFile(file);
           }
         }}
@@ -4406,7 +4972,7 @@ export const Stage: React.FC<StageProps> = ({
             </div>
             <div style={{ textAlign: 'center' }}>
               <div style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ink, #16150f)', marginBottom: '4px' }}>
-                Import 3D Model
+                {isEmptyVariant ? `Import 3D Model for ${activeVariantObj?.label || 'this variant'}` : 'Import 3D Model'}
               </div>
               <div style={{ fontSize: '13px', color: 'var(--ink-3, #888)' }}>
                 Drag and drop a .GLB or .GLTF file here, or click to browse
@@ -4427,8 +4993,16 @@ export const Stage: React.FC<StageProps> = ({
               style={{ display: 'none' }}
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file && onImportFile) {
-                  onImportFile(file);
+                if (file) {
+                  if (!/\.(glb|gltf)$/i.test(file.name)) {
+                    const proj = projects?.find((p) => p.id === model?.pid || (projectName && p.name === projectName));
+                    const projectColor = proj?.tint ? ('var(--' + proj.tint + ', var(--accent, #C05621))') : 'var(--accent, #C05621)';
+                    showUnsupportedModal(file.name, projectColor);
+                    return;
+                  }
+                  if (onImportFile) {
+                    onImportFile(file);
+                  }
                 }
                 e.target.value = '';
               }}
@@ -4505,8 +5079,9 @@ export const Stage: React.FC<StageProps> = ({
           interpolation-decay={SHARED_ORBIT_CONFIG.interpolationDecay.toString()}
           zoom-sensitivity={SHARED_ORBIT_CONFIG.zoomSensitivity.toString()}
           pan-sensitivity={SHARED_ORBIT_CONFIG.panSensitivity.toString()}
+          // A panned view keeps its target until Fit view or another model clears it.
           camera-target={
-            (isPanMode || isCtrlPanActive || isPanDragging) && panCurrentTargetRef.current
+            panCurrentTargetRef.current
               ? `${panCurrentTargetRef.current.x.toFixed(4)}m ${panCurrentTargetRef.current.y.toFixed(4)}m ${panCurrentTargetRef.current.z.toFixed(4)}m`
               : modelPivotRef.current
               ? `${modelPivotRef.current.x}m ${modelPivotRef.current.y}m ${modelPivotRef.current.z}m`
@@ -4518,31 +5093,25 @@ export const Stage: React.FC<StageProps> = ({
               // don't let a 'front'/'horizon' orbit limit clip it to a
               // partial spin while capturing.
               ? '-Infinity -Infinity 5%'
-              : config.scene.limits === 'horizon'
-              ? '-Infinity 25deg 5%'
-              : config.scene.limits === 'front'
-              ? '-45deg 25deg 5%'
-              : '-Infinity -Infinity 5%'
+              : orbitLimits.min
           }
           max-camera-orbit={
             isRecording
               ? 'Infinity Infinity Infinity'
-              : config.scene.limits === 'horizon'
-              ? 'Infinity 100deg Infinity'
-              : config.scene.limits === 'front'
-              ? '45deg 100deg Infinity'
-              : 'Infinity Infinity Infinity'
+              : orbitLimits.max
           }
-          shadow-intensity={
-            config.scene.shadow && (config.lights.find((l) => l.type === 'shadow')?.on !== false)
-              ? Math.min(0.72 * (config.scene.shadowIntensity ?? 1.0), 2.0).toFixed(2)
-              : '0'
-          }
-          shadow-softness={(config.scene.softness ?? 0.9).toString()}
+          shadow-intensity={(() => {
+            if (!config.scene.shadow || config.lights.find((l) => l.type === 'shadow')?.on === false) return '0';
+            const env = ENVS.find((e) => e.id === config.scene.envId) || ENVS[0];
+            const baseIntensity = config.scene.shadowIntensity ?? 1.0;
+            const raw = env.sh ? env.sh * 0.72 * baseIntensity : 0.72 * baseIntensity;
+            return Math.min(Math.max(raw, 0), 2.0).toFixed(2);
+          })()}
+          shadow-softness={Number((config.scene.softness ?? 0.9).toFixed(2)).toString()}
           tone-mapping="neutral"
           exposure={
             config.lights.find((l) => l.type === 'ibl')?.on !== false
-              ? ((config.scene.exposure || 1) * ((ENVS.find((e) => e.id === config.scene.envId) || ENVS[0]).ev || 1)).toString()
+              ? ((config.scene.exposure || DEFAULT_EXPOSURE) * ((ENVS.find((e) => e.id === config.scene.envId) || ENVS[0]).ev || 1) * autoExposureScale).toString()
               : '0.04'
           }
           environment-image={
@@ -4612,7 +5181,7 @@ export const Stage: React.FC<StageProps> = ({
                     className="hs-card"
                     style={{
                       width: h.cardWidth ? `${h.cardWidth}px` : '230px',
-                      fontFamily: h.fontFamily || "'Inter', sans-serif",
+                      fontFamily: "'Inter', sans-serif",
                     }}
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -4637,12 +5206,11 @@ export const Stage: React.FC<StageProps> = ({
                     )}
 
                     <div className="hs-card-head">
-                      <span className="hs-badge">#{i + 1}</span>
                       <span
                         className="hs-card-title"
                         style={{
                           fontSize: h.titleFontSize ? `${h.titleFontSize}px` : '12px',
-                          fontFamily: h.fontFamily || 'inherit',
+                          fontFamily: "'Inter', sans-serif",
                         }}
                       >
                         {h.label || `Hotspot #${i + 1}`}
@@ -4665,18 +5233,14 @@ export const Stage: React.FC<StageProps> = ({
                         className="hs-card-body"
                         style={{
                           fontSize: h.fontSize ? `${h.fontSize}px` : '11px',
-                          fontFamily: h.fontFamily || 'inherit',
+                          fontFamily: "'Inter', sans-serif",
                           whiteSpace: 'pre-wrap',
                           wordBreak: 'break-word',
                         }}
                       >
                         {h.description}
                       </div>
-                    ) : (
-                      <div className="hs-card-empty">
-                        No description provided. Customize in the right inspector.
-                      </div>
-                    )}
+                    ) : null}
 
                     {/* Optional Interactive CTA Button */}
                     {h.buttonText && (
@@ -4716,6 +5280,23 @@ export const Stage: React.FC<StageProps> = ({
             });
           })()}
         </model-viewer>
+
+        {/* Depth of Field lens blur overlay */}
+        {config.scene.depthOfField && (
+          <div
+            className="depth-of-field-overlay"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              zIndex: 8,
+              backdropFilter: 'blur(3.5px)',
+              WebkitBackdropFilter: 'blur(3.5px)',
+              maskImage: 'radial-gradient(ellipse at 50% 50%, transparent 35%, rgba(0, 0, 0, 0.4) 65%, black 100%)',
+              WebkitMaskImage: 'radial-gradient(ellipse at 50% 50%, transparent 35%, rgba(0, 0, 0, 0.4) 65%, black 100%)',
+            }}
+          />
+        )}
 
         {/* 3D Model Hidden indicator with quick toggle */}
         {config.scene?.visible === false && (() => {
@@ -4837,6 +5418,24 @@ export const Stage: React.FC<StageProps> = ({
         {/* Real-time SVG 3D Projection Overlay */}
         <svg ref={ovlRef} className="ovl" />
 
+        {/* While a 360° video records, the live canvas is resized to the
+            video's resolution and looks stretched; this shows each recorded
+            frame over it instead, scaled to fit. */}
+        <canvas
+          ref={recordPreviewRef}
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            zIndex: 15,
+            display: isRecording ? 'block' : 'none',
+          }}
+        />
+
+        {exportFrameAspect && !isRecording ? <ExportFrameOverlay aspect={exportFrameAspect} hostRef={wellRef} /> : null}
+
         {/* Viewport Quick Tools (Top Right - Collapsible) */}
         <div
           className={`tools ${isToolsOpen ? 'open' : 'closed'} ${isPreviewMode ? 'disabled' : ''}`}
@@ -4886,7 +5485,7 @@ export const Stage: React.FC<StageProps> = ({
                     className={`tool ${isPanDisplayActive ? 'on' : ''}`}
                     aria-pressed={isPanDisplayActive}
                     aria-label="Pan view"
-                    title={isPanDisplayActive ? 'Pan' : 'Pan (Ctrl + Drag)'}
+                    title={isPanDisplayActive ? 'Pan' : 'Pan'}
                     disabled={isPreviewMode}
                     style={
                       isPanDisplayActive
@@ -4902,17 +5501,6 @@ export const Stage: React.FC<StageProps> = ({
                       if (isPreviewMode) return;
                       const next = !isPanMode;
                       setIsPanMode(next);
-                      if (next) {
-                        if (isGridVisible) {
-                          setOverlayToggles((prev) => ({ ...prev, grid: false }));
-                          onUpdateConfig((c) => ({ ...c, scene: { ...c.scene, ground: false } }));
-                        }
-                      } else {
-                        if (isModelImported) {
-                          setOverlayToggles((prev) => ({ ...prev, grid: true }));
-                          onUpdateConfig((c) => ({ ...c, scene: { ...c.scene, ground: true } }));
-                        }
-                      }
                       showToast(next ? 'Pan On' : 'Pan Off');
                     }}
                   >
@@ -4927,21 +5515,6 @@ export const Stage: React.FC<StageProps> = ({
                   </button>
                 );
               })()}
-
-              {/* Grid */}
-              <button
-                className={`tool ${isGridVisible ? 'on' : ''}`}
-                aria-pressed={isGridVisible}
-                aria-label="Ground grid"
-                title="Grid"
-                disabled={isPreviewMode || !isModelImported}
-                onClick={() => {
-                  if (isPreviewMode || !isModelImported) return;
-                  toggleTool('grid');
-                }}
-              >
-                <GridToolIcon size={16} />
-              </button>
 
               {/* Dimensions */}
               <button
@@ -4985,20 +5558,6 @@ export const Stage: React.FC<StageProps> = ({
                 }}
               >
                 <FullscreenIcon size={16} />
-              </button>
-
-              {/* Collapse Toolbar Button (Right Arrow) */}
-              <button
-                className="tool collapse-tool-btn"
-                aria-label="Collapse tools"
-                title="Collapse toolbar"
-                disabled={isPreviewMode}
-                onClick={() => {
-                  if (isPreviewMode) return;
-                  setIsToolsOpen(false);
-                }}
-              >
-                <ChevronRightIcon size={13} />
               </button>
             </>
           ) : (

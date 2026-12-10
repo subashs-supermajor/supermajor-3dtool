@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { SceneConfig } from '../../../types';
 import { PinIcon, PlusIcon, TrashIcon, ImageIcon, TypeIcon, LinkIcon, UploadIcon } from '../../icons';
 
@@ -10,16 +10,49 @@ interface HotspotInspectorProps {
   onStartPlaceHotspot?: () => void;
 }
 
-const FONT_FAMILIES = [
-  { label: 'Inter (Default)', value: "'Inter', sans-serif" },
-  { label: 'Roboto', value: "'Roboto', sans-serif" },
-  { label: 'Outfit', value: "'Outfit', sans-serif" },
-  { label: 'Playfair Display (Serif)', value: "'Playfair Display', serif" },
-  { label: 'Space Mono (Monospace)', value: "'Space Mono', monospace" },
-  { label: 'Cinzel (Editorial)', value: "'Cinzel', serif" },
-  { label: 'Poppins', value: "'Poppins', sans-serif" },
-  { label: 'Montserrat', value: "'Montserrat', sans-serif" },
-];
+const MAX_DESC = 150;
+
+const inputStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '6px 8px',
+  borderRadius: 'var(--r-sm)',
+  border: '1px solid var(--line)',
+  background: 'var(--card-bg, #fff)',
+  fontSize: '12px',
+  outline: 'none',
+};
+
+const numStyle: React.CSSProperties = {
+  width: '64px',
+  padding: '4px 6px',
+  fontSize: '11.5px',
+  borderRadius: 'var(--r-sm)',
+  border: '1px solid var(--line)',
+  background: 'var(--card-bg, #fff)',
+  outline: 'none',
+  textAlign: 'center',
+};
+
+const labelStyle: React.CSSProperties = {
+  fontSize: '11px',
+  fontWeight: 600,
+  display: 'block',
+  marginBottom: '4px',
+};
+
+const FieldHeader: React.FC<{ title: string; onRemove: () => void }> = ({ title, onRemove }) => (
+  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+    <span style={{ fontSize: '11px', fontWeight: 600 }}>{title}</span>
+    <button
+      className="btn btn-gh"
+      style={{ height: '20px', padding: '0 6px', fontSize: '11px', color: 'var(--red)' }}
+      onClick={onRemove}
+      title={`Remove ${title.toLowerCase()}`}
+    >
+      ✕
+    </button>
+  </div>
+);
 
 export const HotspotInspector: React.FC<HotspotInspectorProps> = ({
   hotspotId,
@@ -29,6 +62,10 @@ export const HotspotInspector: React.FC<HotspotInspectorProps> = ({
   onStartPlaceHotspot,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [imageOpen, setImageOpen] = useState(false);
+  const [styleOpen, setStyleOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   const index = config.hotspots.findIndex((x) => x.id === hotspotId);
   const h = config.hotspots[index];
 
@@ -56,6 +93,38 @@ export const HotspotInspector: React.FC<HotspotInspectorProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const saveCameraView = () => {
+    const mv: any = document.querySelector('model-viewer#mv');
+    const o = mv?.getCameraOrbit?.();
+    const t = mv?.getCameraTarget?.();
+    if (!o || !t) return;
+    updateH({
+      cameraOrbit: `${o.theta}rad ${o.phi}rad ${o.radius}m`,
+      cameraTarget: `${t.x}m ${t.y}m ${t.z}m`,
+    });
+  };
+
+  // An opened-but-empty description is stored as '' so it stays open after a
+  // refresh; it only goes away through its ✕ button.
+  const hasDesc = h.description !== undefined;
+  const hasImage = !!h.imageUrl || imageOpen;
+  const hasButton = h.buttonText !== undefined;
+
+  const removeImage = () => {
+    if (h.imageUrl && !window.confirm('Remove this image?')) return;
+    setImageOpen(false);
+    updateH({ imageUrl: undefined, imageSize: undefined });
+  };
+
+  const removeDesc = () => {
+    if ((h.description || '').length > 40 && !window.confirm('Remove this description?')) return;
+    updateH({ description: undefined });
+  };
+
+  const nums = (h.position || '').trim().split(/\s+/).map((v) => parseFloat(v));
+
+  const chip: React.CSSProperties = { height: '24px', padding: '0 10px', fontSize: '11px', gap: '4px' };
+
   return (
     <div style={{ paddingBottom: '24px' }}>
       <div className="rp-h">
@@ -64,386 +133,268 @@ export const HotspotInspector: React.FC<HotspotInspectorProps> = ({
         </div>
         <div>
           <h3>Hotspot {index + 1}</h3>
-          <div className="t">Card &amp; Annotation Customizer</div>
+          <div className="t">Annotation card</div>
         </div>
       </div>
 
       <div className="rp-b">
-        {/* Section 1: Title & Typography */}
+        {/* Title (the only required field) */}
         <div className="grp">
-          <div className="field" style={{ marginBottom: '8px' }}>
-            <label style={{ fontSize: '11px', fontWeight: 600, display: 'block', marginBottom: '4px' }}>
-              Title / Label
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. Ergonomic Leather Cushion"
-              value={h.label || ''}
-              style={{
-                width: '100%',
-                padding: '6px 8px',
-                borderRadius: 'var(--r-sm)',
-                border: '1px solid var(--line)',
-                background: 'var(--card-bg, #fff)',
-                fontSize: '12px',
-                outline: 'none',
-              }}
-              onChange={(e) => updateH({ label: e.target.value })}
-            />
-          </div>
+          <label style={labelStyle}>Title</label>
+          <input
+            type="text"
+            placeholder="e.g. Ergonomic Leather Cushion"
+            value={h.label || ''}
+            style={inputStyle}
+            onChange={(e) => updateH({ label: e.target.value })}
+          />
 
-          <div className="field" style={{ marginBottom: '8px' }}>
-            <label style={{ fontSize: '11px', fontWeight: 600, display: 'block', marginBottom: '4px' }}>
-              Font Family
-            </label>
-            <select
-              style={{ width: '100%', padding: '5px 8px', fontSize: '11.5px', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)', background: 'var(--card-bg, #fff)' }}
-              value={h.fontFamily || "'Inter', sans-serif"}
-              onChange={(e) => updateH({ fontFamily: e.target.value })}
-            >
-              {FONT_FAMILIES.map((f) => (
-                <option key={f.value} value={f.value} style={{ fontFamily: f.value }}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="row" style={{ alignItems: 'center', marginBottom: '8px' }}>
-            <span className="lbl" style={{ fontSize: '11px' }}>Title Size (px)</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <input
-                type="number"
-                min={8}
-                max={36}
-                value={h.titleFontSize || 12}
-                onChange={(e) => updateH({ titleFontSize: Number(e.target.value) || 12 })}
-                style={{
-                  width: '64px',
-                  padding: '4px 6px',
-                  fontSize: '11.5px',
-                  borderRadius: 'var(--r-sm)',
-                  border: '1px solid var(--line)',
-                  background: 'var(--card-bg, #fff)',
-                  outline: 'none',
-                  textAlign: 'center',
-                }}
-              />
-              <span style={{ fontSize: '11px', color: '#888' }}>px</span>
+          {/* Add-optional-field chips */}
+          {(!hasDesc || !hasImage || !hasButton) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '10px' }}>
+              {!hasDesc && (
+                <button className="btn btn-sec" style={chip} onClick={() => updateH({ description: '' })}>
+                  <PlusIcon size={10} /> Description
+                </button>
+              )}
+              {!hasImage && (
+                <button className="btn btn-sec" style={chip} onClick={() => setImageOpen(true)}>
+                  <PlusIcon size={10} /> Image
+                </button>
+              )}
+              {!hasButton && (
+                <button
+                  className="btn btn-sec"
+                  style={chip}
+                  onClick={() => updateH({ buttonText: '', buttonUrl: '', buttonSize: 'md' })}
+                >
+                  <PlusIcon size={10} /> Button
+                </button>
+              )}
             </div>
-          </div>
-
-          <div className="field" style={{ marginBottom: '8px' }}>
-            <label style={{ fontSize: '11px', fontWeight: 600, display: 'block', marginBottom: '4px' }}>
-              Feature Description / Info
-            </label>
-            <textarea
-              placeholder="Describe feature details, materials, dimensions..."
-              value={h.description || ''}
-              rows={3}
-              style={{
-                width: '100%',
-                padding: '6px 8px',
-                borderRadius: 'var(--r-sm)',
-                border: '1px solid var(--line)',
-                background: 'var(--card-bg, #fff)',
-                fontSize: `${h.fontSize || 11}px`,
-                lineHeight: '1.4',
-                resize: 'vertical',
-                outline: 'none',
-                fontFamily: h.fontFamily || 'inherit',
-              }}
-              onChange={(e) => updateH({ description: e.target.value })}
-            />
-          </div>
-
-          <div className="row" style={{ alignItems: 'center' }}>
-            <span className="lbl" style={{ fontSize: '11px' }}>Body Text Size (px)</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <input
-                type="number"
-                min={8}
-                max={30}
-                value={h.fontSize || 11}
-                onChange={(e) => updateH({ fontSize: Number(e.target.value) || 11 })}
-                style={{
-                  width: '64px',
-                  padding: '4px 6px',
-                  fontSize: '11.5px',
-                  borderRadius: 'var(--r-sm)',
-                  border: '1px solid var(--line)',
-                  background: 'var(--card-bg, #fff)',
-                  outline: 'none',
-                  textAlign: 'center',
-                }}
-              />
-              <span style={{ fontSize: '11px', color: '#888' }}>px</span>
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Section 2: Hotspot Image */}
-        <div className="grp" style={{ marginTop: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ImageIcon size={13} style={{ color: 'var(--blue, #2c55e8)' }} />
-              <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ink)' }}>
-                Hotspot Image
-              </span>
+        {/* Description */}
+        {hasDesc && (
+          <div className="grp" style={{ marginTop: '10px' }}>
+            <FieldHeader title="Description" onRemove={removeDesc} />
+            <textarea
+              placeholder="Short feature detail, material, dimensions..."
+              value={h.description || ''}
+              rows={3}
+              maxLength={MAX_DESC}
+              style={{ ...inputStyle, lineHeight: '1.4', resize: 'vertical' }}
+              onChange={(e) => updateH({ description: e.target.value })}
+            />
+            <div style={{ textAlign: 'right', fontSize: '10px', color: '#999', marginTop: '2px' }}>
+              {(h.description || '').length}/{MAX_DESC}
             </div>
-            {h.imageUrl && (
-              <button
-                className="btn btn-gh"
-                style={{ height: '20px', padding: '0 6px', fontSize: '10px', color: 'var(--red)' }}
-                onClick={() => updateH({ imageUrl: undefined })}
-                title="Delete image"
-              >
-                <TrashIcon size={10} />
-              </button>
-            )}
           </div>
+        )}
 
-          {h.imageUrl ? (
-            <div>
-              <div style={{ position: 'relative', width: '100%', height: h.imageSize === 'sm' ? '70px' : h.imageSize === 'lg' ? '140px' : '100px', borderRadius: 'var(--r-sm)', overflow: 'hidden', border: '1px solid var(--line)', marginBottom: '8px', background: '#f5f5f5' }}>
-                <img src={h.imageUrl} alt="Hotspot preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-              </div>
-
-              {/* Image Size Selector */}
-              <div className="row" style={{ alignItems: 'center', marginBottom: '6px' }}>
-                <span className="lbl" style={{ fontSize: '11px' }}>Image Size</span>
-                <div style={{ display: 'flex', gap: '4px' }}>
+        {/* Image */}
+        {hasImage && (
+          <div className="grp" style={{ marginTop: '10px' }}>
+            <FieldHeader title="Image" onRemove={removeImage} />
+            {h.imageUrl ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <img
+                  src={h.imageUrl}
+                  alt="Hotspot"
+                  style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: 'var(--r-sm)', border: '1px solid var(--line)' }}
+                />
+                <button
+                  className="btn btn-sec"
+                  style={{ height: '24px', fontSize: '11px' }}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Replace
+                </button>
+                <div style={{ display: 'flex', gap: '4px', marginLeft: 'auto' }}>
                   {(['sm', 'md', 'lg'] as const).map((sz) => (
                     <button
                       key={sz}
                       className={`btn ${h.imageSize === sz || (!h.imageSize && sz === 'md') ? 'btn-pri' : 'btn-sec'}`}
-                      style={{ height: '22px', padding: '0 8px', fontSize: '10.5px' }}
+                      style={{ height: '22px', padding: '0 7px', fontSize: '10.5px' }}
                       onClick={() => updateH({ imageSize: sz })}
                     >
-                      {sz === 'sm' ? 'Small' : sz === 'md' ? 'Medium' : 'Large'}
+                      {sz.toUpperCase()}
                     </button>
                   ))}
                 </div>
               </div>
-            </div>
-          ) : (
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                style={{ display: 'none' }}
-                onChange={handleImageUpload}
-              />
+            ) : (
               <button
                 className="btn btn-sec"
-                style={{ width: '100%', height: '30px', fontSize: '11px', gap: '6px', marginBottom: '6px' }}
+                style={{ width: '100%', height: '30px', fontSize: '11px', gap: '6px' }}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <UploadIcon size={12} />
-                Upload Image File
+                Upload image
               </button>
-              {/* <input
-                type="text"
-                placeholder="Or paste image URL (https://...)"
-                style={{
-                  width: '100%',
-                  padding: '5px 8px',
-                  borderRadius: 'var(--r-sm)',
-                  border: '1px solid var(--line)',
-                  background: 'var(--card-bg, #fff)',
-                  fontSize: '11px',
-                  outline: 'none',
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const val = (e.target as HTMLInputElement).value.trim();
-                    if (val) updateH({ imageUrl: val, imageSize: 'md' });
-                  }
-                }}
-                onBlur={(e) => {
-                  const val = e.target.value.trim();
-                  if (val) updateH({ imageUrl: val, imageSize: 'md' });
-                }}
-              /> */}
-            </div>
-          )}
-        </div>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={handleImageUpload}
+            />
+          </div>
+        )}
 
-        {/* Section 3: Interactive Action Button & Animation Trigger */}
-        <div className="grp" style={{ marginTop: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <LinkIcon size={13} style={{ color: 'var(--green, #3e8b45)' }} />
-              <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ink)' }}>
-                Action Button &amp; Triggers
-              </span>
-            </div>
-            {h.buttonText && (
+        {/* Button */}
+        {hasButton && (
+          <div className="grp" style={{ marginTop: '10px' }}>
+            <FieldHeader
+              title="Button"
+              onRemove={() => updateH({ buttonText: undefined, buttonUrl: undefined, buttonSize: undefined })}
+            />
+            <input
+              type="text"
+              placeholder="Enter Name"
+              value={h.buttonText || ''}
+              style={{ ...inputStyle, marginBottom: '6px' }}
+              onChange={(e) => updateH({ buttonText: e.target.value })}
+            />
+            <input
+              type="text"
+              placeholder="Paste URL Link"
+              value={h.buttonUrl || ''}
+              style={inputStyle}
+              onChange={(e) => updateH({ buttonUrl: e.target.value })}
+            />
+          </div>
+        )}
+
+        {/* Camera view */}
+        <div className="grp" style={{ marginTop: '12px' }}>
+          <div style={{ fontSize: '11px', fontWeight: 600, marginBottom: '4px' }}>Camera view</div>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <button className="btn btn-sec" style={{ flex: 1, height: '26px', fontSize: '11px' }} onClick={saveCameraView}>
+              {h.cameraOrbit ? 'Update view' : 'Save'}
+            </button>
+            {h.cameraOrbit && (
               <button
                 className="btn btn-gh"
-                style={{ height: '20px', padding: '0 6px', fontSize: '10px', color: 'var(--red)' }}
-                onClick={() => updateH({ buttonText: undefined, buttonUrl: undefined })}
-                title="Delete button"
+                style={{ height: '26px', fontSize: '11px', color: 'var(--red)' }}
+                onClick={() => updateH({ cameraOrbit: undefined, cameraTarget: undefined })}
               >
-                <TrashIcon size={10} />
+                Clear
               </button>
             )}
           </div>
+          <div style={{ fontSize: '10px', color: '#999', marginTop: '4px' }}>
+            {h.cameraOrbit
+              ? 'Saved. The camera flies here when this hotspot is opened.'
+              : 'Rotate the model, then save. Otherwise the camera faces the hotspot automatically.'}
+          </div>
+        </div>
 
-          {h.buttonText !== undefined ? (
-            <div>
-              <div className="field" style={{ marginBottom: '6px' }}>
-                <label style={{ fontSize: '10.5px', fontWeight: 600, display: 'block', marginBottom: '3px' }}>
-                  Button Label
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Shop Now / Learn More"
-                  value={h.buttonText}
-                  style={{
-                    width: '100%',
-                    padding: '5px 8px',
-                    borderRadius: 'var(--r-sm)',
-                    border: '1px solid var(--line)',
-                    background: 'var(--card-bg, #fff)',
-                    fontSize: '11.5px',
-                    outline: 'none',
-                  }}
-                  onChange={(e) => updateH({ buttonText: e.target.value })}
-                />
-              </div>
-
-              <div className="field" style={{ marginBottom: '8px' }}>
-                <label style={{ fontSize: '10.5px', fontWeight: 600, display: 'block', marginBottom: '3px' }}>
-                  Target Link / URL
-                </label>
-                <input
-                  type="text"
-                  placeholder="https://yourstore.com/product"
-                  value={h.buttonUrl || ''}
-                  style={{
-                    width: '100%',
-                    padding: '5px 8px',
-                    borderRadius: 'var(--r-sm)',
-                    border: '1px solid var(--line)',
-                    background: 'var(--card-bg, #fff)',
-                    fontSize: '11px',
-                    outline: 'none',
-                  }}
-                  onChange={(e) => updateH({ buttonUrl: e.target.value })}
-                />
-              </div>
-
-              {/* Button Size Selector */}
-              <div className="row" style={{ alignItems: 'center', marginBottom: '8px' }}>
-                <span className="lbl" style={{ fontSize: '11px' }}>Button Size</span>
-                <div style={{ display: 'flex', gap: '4px' }}>
-                  {(['sm', 'md', 'lg'] as const).map((sz) => (
-                    <button
-                      key={sz}
-                      className={`btn ${h.buttonSize === sz || (!h.buttonSize && sz === 'md') ? 'btn-pri' : 'btn-sec'}`}
-                      style={{ height: '22px', padding: '0 8px', fontSize: '10.5px' }}
-                      onClick={() => updateH({ buttonSize: sz })}
-                    >
-                      {sz === 'sm' ? 'Small' : sz === 'md' ? 'Medium' : 'Large'}
-                    </button>
-                  ))}
+        {/* Style (collapsed) */}
+        <div className="grp" style={{ marginTop: '12px', borderTop: '1px solid var(--line)', paddingTop: '8px' }}>
+          <button
+            className="btn btn-gh"
+            style={{ width: '100%', justifyContent: 'space-between', height: '26px', fontSize: '11px', fontWeight: 600 }}
+            onClick={() => setStyleOpen((v) => !v)}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <TypeIcon size={12} /> Card style
+            </span>
+            <span>{styleOpen ? '▾' : '▸'}</span>
+          </button>
+          {styleOpen && (
+            <div style={{ marginTop: '8px' }}>
+              {([
+                { lbl: 'Title size', key: 'titleFontSize', def: 12, min: 8, max: 36 },
+                { lbl: 'Body size', key: 'fontSize', def: 11, min: 8, max: 30 },
+                { lbl: 'Card width', key: 'cardWidth', def: 230, min: 140, max: 500 },
+              ] as const).map((f) => (
+                <div key={f.key} className="row" style={{ alignItems: 'center', marginBottom: '6px' }}>
+                  <span className="lbl" style={{ fontSize: '11px' }}>{f.lbl} (px)</span>
+                  <input
+                    type="number"
+                    min={f.min}
+                    max={f.max}
+                    value={(h as any)[f.key] || f.def}
+                    onChange={(e) => updateH({ [f.key]: Number(e.target.value) || f.def } as any)}
+                    style={numStyle}
+                  />
                 </div>
-              </div>
+              ))}
+
+              {hasButton && (
+                <div className="row" style={{ alignItems: 'center' }}>
+                  <span className="lbl" style={{ fontSize: '11px' }}>Button size</span>
+                  <div style={{ display: 'flex', gap: '4px' }}>
+                    {(['sm', 'md', 'lg'] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        className={`btn ${h.buttonSize === sz || (!h.buttonSize && sz === 'md') ? 'btn-pri' : 'btn-sec'}`}
+                        style={{ height: '22px', padding: '0 7px', fontSize: '10.5px' }}
+                        onClick={() => updateH({ buttonSize: sz })}
+                      >
+                        {sz.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          ) : (
-            <button
-              className="btn btn-sec"
-              style={{ width: '100%', height: '28px', fontSize: '11px', gap: '6px', marginBottom: '8px' }}
-              onClick={() => updateH({ buttonText: 'Explore Details', buttonUrl: '#', buttonSize: 'md' })}
-            >
-              <PlusIcon size={12} />
-              Add Button
-            </button>
           )}
         </div>
 
-        {/* Section 4: Card Width & Placement */}
-        <div className="grp" style={{ marginTop: '10px' }}>
-          <div className="row" style={{ alignItems: 'center', marginBottom: '8px' }}>
-            <span className="lbl" style={{ fontSize: '11px' }}>Card Width (px)</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <input
-                type="number"
-                min={140}
-                max={500}
-                step={5}
-                value={h.cardWidth || 230}
-                onChange={(e) => updateH({ cardWidth: Number(e.target.value) || 230 })}
-                style={{
-                  width: '64px',
-                  padding: '4px 6px',
-                  fontSize: '11.5px',
-                  borderRadius: 'var(--r-sm)',
-                  border: '1px solid var(--line)',
-                  background: 'var(--card-bg, #fff)',
-                  outline: 'none',
-                  textAlign: 'center',
-                }}
-              />
-              <span style={{ fontSize: '11px', color: '#888' }}>px</span>
-            </div>
+        {/* Position (collapsed) */}
+        {/* <div className="grp" style={{ marginTop: '4px' }}>
+          <div style={{ fontSize: '10.5px', color: '#888', margin: '4px 0' }}>
+            Position is locked. To change it, delete this hotspot and place a new one.
           </div>
-
-          <div style={{ padding: '6px 0 2px', borderTop: '1px solid var(--line)' }}>
-            <div className="lbl" style={{ fontSize: '10.5px', marginBottom: '5px' }}>
-              3D Surface Position (model space)
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
-              {(() => {
-                const nums = (h.position || '')
-                  .trim()
-                  .split(/\s+/)
-                  .map((v) => parseFloat(v));
-                return (['X', 'Y', 'Z'] as const).map((axis, i) => (
-                  <div
-                    key={axis}
-                    style={{
-                      border: '1px solid var(--line)',
-                      borderRadius: 'var(--r-sm)',
-                      padding: '4px 6px',
-                      background: 'var(--card-bg, #fff)',
-                    }}
-                  >
-                    <div style={{ fontSize: '9px', fontWeight: 700, color: '#888' }}>{axis}</div>
-                    <div style={{ fontSize: '10.5px', fontFamily: 'Space Mono, monospace' }}>
-                      {Number.isFinite(nums[i]) ? nums[i].toFixed(4) : '0.0000'}
-                    </div>
+          <button
+            className="btn btn-gh"
+            style={{ width: '100%', justifyContent: 'space-between', height: '24px', fontSize: '10.5px' }}
+            onClick={() => setAdvancedOpen((v) => !v)}
+          >
+            <span>Advanced (coordinates)</span>
+            <span>{advancedOpen ? '▾' : '▸'}</span>
+          </button>
+          {advancedOpen && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginTop: '6px' }}>
+              {(['X', 'Y', 'Z'] as const).map((axis, i) => (
+                <div
+                  key={axis}
+                  style={{ border: '1px solid var(--line)', borderRadius: 'var(--r-sm)', padding: '4px 6px', background: 'var(--card-bg, #fff)' }}
+                >
+                  <div style={{ fontSize: '9px', fontWeight: 700, color: '#888' }}>{axis}</div>
+                  <div style={{ fontSize: '10.5px', fontFamily: 'Space Mono, monospace' }}>
+                    {Number.isFinite(nums[i]) ? nums[i].toFixed(4) : '0.0000'}
                   </div>
-                ));
-              })()}
+                </div>
+              ))}
             </div>
-            <div style={{ fontSize: '9.5px', color: '#999', marginTop: '5px' }}>
-              Click anywhere on the model to move this hotspot here.
-            </div>
-          </div>
+          )}
+        </div> */}
 
+        {/* <div style={{ marginTop: '12px' }}>
           {onStartPlaceHotspot && (
             <button
               className="btn btn-sec"
-              style={{ width: '100%', marginTop: '12px', height: '28px', fontSize: '11px', gap: '6px' }}
+              style={{ width: '100%', height: '28px', fontSize: '11px', gap: '6px' }}
               onClick={onStartPlaceHotspot}
             >
               <PlusIcon size={12} />
-              Add Another Hotspot
+              Add another hotspot
             </button>
           )}
-
           <button
             className="btn btn-gh"
             style={{ width: '100%', marginTop: '8px', height: '28px', fontSize: '11px', color: 'var(--red)', gap: '6px' }}
             onClick={() => onDeleteHotspot(h.id)}
           >
             <TrashIcon size={12} />
-            Delete Entire Hotspot
+            Delete hotspot
           </button>
-        </div>
+        </div> */}
       </div>
     </div>
   );

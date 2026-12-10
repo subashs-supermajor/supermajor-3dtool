@@ -1,4 +1,5 @@
 import { SceneConfig } from '../types';
+import { toDisplayExposure } from './sceneDefaults';
 
 export interface DiffItem {
   label: string;
@@ -83,7 +84,7 @@ export function computeConfigChangeSummary(
     changes.push(`Environment: Changed to "${next.scene?.envId || 'Default'}"`);
   }
   if (prev.scene?.exposure !== next.scene?.exposure && next.scene?.exposure !== undefined) {
-    changes.push(`Lighting: Exposure set to ${next.scene.exposure.toFixed(2)} EV`);
+    changes.push(`Lighting: Exposure set to ${toDisplayExposure(next.scene.exposure).toFixed(2)} EV`);
   }
   if (prev.scene?.shadowIntensity !== next.scene?.shadowIntensity && next.scene?.shadowIntensity !== undefined) {
     changes.push(`Lighting: Shadow intensity ${Math.round((next.scene.shadowIntensity || 0) * 100)}%`);
@@ -271,8 +272,8 @@ export function computeDetailedConfigDiff(
     status: bEnv === aEnv ? 'unchanged' : 'changed',
   });
 
-  const bExp = (vBefore.scene?.exposure ?? 1.0).toFixed(2);
-  const aExp = (vAfter.scene?.exposure ?? 1.0).toFixed(2);
+  const bExp = toDisplayExposure(vBefore.scene?.exposure).toFixed(2);
+  const aExp = toDisplayExposure(vAfter.scene?.exposure).toFixed(2);
   envItems.push({
     label: 'Exposure (EV)',
     before: `${bExp} EV`,

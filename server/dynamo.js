@@ -33,55 +33,45 @@ export const dynamo = hasCreds
     })
   : null;
 
-// Default workspace settings blueprint
-const DEFAULT_SETTINGS = {
-  workspaceId: 'default',
-  workspaceName: 'Aerobar Eyewear',
-  workspaceSlug: 'aerobar',
-  watermark: true,
-  publicShare: true,
-  embedDomains: ['aerobar.com', 'shop.aerobar.com'],
-  budgets: {
-    Eyewear: 50000,
-    Watches: 75000,
-    Jewelry: 60000,
-    Handbags: 45000,
-    Footwear: 80000,
-    Other: 50000,
-  },
+// A new workspace starts empty: no example name, domains or keys.
+const defaultSettings = (workspaceId) => ({
+  workspaceId,
+  workspaceName: '',
+  embedDomains: [],
+  budgets: {},
   maxFileSize: 25,
-  brandTheme: 'Adaptive Light',
-  apiKeys: [
-    {
-      id: 'k1',
-      name: 'Shopify Storefront WebXR',
-      key: 'sm_live_8f7b2c9e10a4b3d7',
-      created: '2026-08-12',
-    },
-  ],
+  apiKeys: [],
   updatedAt: new Date().toISOString(),
   persistedInDynamo: false,
-};
+});
 
-// Fallback local file storage
-function readFromFile() {
+// Local file cache: { workspaces: { [workspaceId]: settings } }. A file from
+// before per-workspace settings (one flat record) is read as workspace "default".
+function readAllFromFile() {
   try {
     if (existsSync(SETTINGS_FILE)) {
-      const raw = readFileSync(SETTINGS_FILE, 'utf-8');
-      return JSON.parse(raw);
+      const raw = JSON.parse(readFileSync(SETTINGS_FILE, 'utf-8'));
+      if (raw && raw.workspaces && typeof raw.workspaces === 'object') return raw.workspaces;
+      if (raw && typeof raw === 'object') return { default: raw };
     }
   } catch (err) {
     console.warn('[dynamo local cache] read failed:', err?.message || err);
   }
-  return { ...DEFAULT_SETTINGS };
+  return {};
 }
 
-function writeToFile(data) {
+function readFromFile(workspaceId) {
+  return { ...defaultSettings(workspaceId), ...(readAllFromFile()[workspaceId] || {}) };
+}
+
+function writeToFile(workspaceId, data) {
   try {
     if (!existsSync(DATA_DIR)) {
       mkdirSync(DATA_DIR, { recursive: true });
     }
-    writeFileSync(SETTINGS_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    const all = readAllFromFile();
+    all[workspaceId] = data;
+    writeFileSync(SETTINGS_FILE, JSON.stringify({ workspaces: all }, null, 2), 'utf-8');
   } catch (err) {
     console.warn('[dynamo local cache] write failed:', err?.message || err);
   }
@@ -91,7 +81,7 @@ function writeToFile(data) {
  * Fetch workspace settings: checks DynamoDB first, falls back to local cache.
  */
 export async function getWorkspaceSettings(workspaceId = 'default') {
-  const localData = readFromFile();
+  const localData = readFromFile(workspaceId);
 
   if (!dynamo) {
     return { ...localData, persistedInDynamo: false, source: 'local_storage' };
@@ -117,7 +107,7 @@ export async function getWorkspaceSettings(workspaceId = 'default') {
       if (res.Item) {
         const item = unmarshall(res.Item);
         const merged = { ...localData, ...item, persistedInDynamo: true, source: 'dynamodb' };
-        writeToFile(merged);
+        writeToFile(workspaceId, merged);
         return merged;
       }
     } catch (err) {
@@ -137,7 +127,7 @@ export async function getWorkspaceSettings(workspaceId = 'default') {
 export async function saveWorkspaceSettings(settings, workspaceId = 'default') {
   const now = new Date().toISOString();
   const merged = {
-    ...readFromFile(),
+    ...readFromFile(workspaceId),
     ...settings,
     workspaceId,
     // Universal keys for DynamoDB schema compatibility
@@ -149,7 +139,7 @@ export async function saveWorkspaceSettings(settings, workspaceId = 'default') {
   };
 
   // 1. Always save to local cache
-  writeToFile(merged);
+  writeToFile(workspaceId, merged);
 
   // 2. Persist to DynamoDB if client is available
   if (dynamo) {
@@ -169,7 +159,7 @@ export async function saveWorkspaceSettings(settings, workspaceId = 'default') {
       // console.log(`[DynamoDB] Workspace settings saved successfully to '${DYNAMO_TABLE}'`);
       merged.persistedInDynamo = true;
       merged.source = 'dynamodb';
-      writeToFile(merged);
+      writeToFile(workspaceId, merged);
       return { success: true, settings: merged, dynamoSuccess: true };
     } catch (err) {
       console.warn(`[DynamoDB] Save to '${DYNAMO_TABLE}' failed:`, err?.message || err);

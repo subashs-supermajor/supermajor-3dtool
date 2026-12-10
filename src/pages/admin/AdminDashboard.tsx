@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db/database';
 import { useStore } from '../../state/store';
+import { usersInScope, liveProjectsInScope, recentActivityInScope } from '../../services/api/workspaceScope';
 import {
   UsersIcon,
   BoxIcon,
@@ -24,10 +25,11 @@ export const AdminDashboard: React.FC = () => {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const allModels = models.length > 0 ? models : getAllModels ? getAllModels() : [];
 
-  const allUsers = db.getUsers();
-  // Filter only standard users or same org
-  const orgName = currentUser?.organizationName || org?.name || 'Aerobar Eyewear';
-  const assignedUsers = allUsers.filter((u) => u.roleType === 'USER' || u.organizationName === orgName);
+  // This admin's workspace only.
+  const orgName = currentUser?.organizationName || org?.name || '';
+  const assignedUsers = currentUser ? usersInScope(currentUser).filter((u) => u.id !== currentUser.id) : [];
+  const liveProjects = currentUser ? liveProjectsInScope(currentUser) : [];
+  const recentActivity = currentUser ? recentActivityInScope(currentUser, 5) : [];
   const activeUsers = assignedUsers.filter((u) => u.status === 'ACTIVE').length;
 
   const totalModels = projects.reduce((acc, p) => acc + (p.models ? p.models.length : 0), 0) || allModels.length;
@@ -38,7 +40,7 @@ export const AdminDashboard: React.FC = () => {
     { label: 'Assigned Creators', value: assignedUsers.length, sub: `${activeUsers} active members`, color: 'blue', icon: <UsersIcon size={16} />, link: '/admin/users' },
     { label: 'Active 3D Projects', value: projects.length, sub: 'Workspace collections', color: 'moss', icon: <FolderIcon size={16} />, link: '/admin/projects' },
     { label: 'Pipeline 3D Models', value: totalModels, sub: 'Interactive GLB assets', color: 'clay', icon: <BoxIcon size={16} />, link: '/projects' },
-    { label: 'Spec Validation Health', value: '100% Pass', sub: 'Within mobile triangle budget', color: 'green', icon: <CheckCircleIcon size={16} />, link: '/projects' },
+    { label: 'Live Projects', value: liveProjects.length, sub: 'Published by your workspace', color: 'green', icon: <CheckCircleIcon size={16} />, link: '/admin/projects' },
   ];
 
   return (
@@ -50,7 +52,7 @@ export const AdminDashboard: React.FC = () => {
             <span className="chip" style={{ background: 'var(--blue-bg)', color: 'var(--blue)', fontWeight: 600, fontSize: '11px' }}>
               WORKSPACE ADMIN
             </span>
-            <span className="chip" style={{ fontSize: '11px' }}>{orgName}</span>
+            {orgName && <span className="chip" style={{ fontSize: '11px' }}>{orgName}</span>}
           </div>
           <h1 style={{ fontSize: '24px', fontWeight: 600 }}>Workspace Lead Dashboard</h1>
           <div className="sub">Operational oversight for team creators, 3D asset pipelines, and active client projects</div>
@@ -186,12 +188,12 @@ export const AdminDashboard: React.FC = () => {
               </div>
 
               <p style={{ fontSize: '12px', color: 'var(--ink-2)', marginBottom: '16px', flex: 1 }}>
-                Target triangle budget: <span className="mono">{budgetNum.toLocaleString()} tris</span>. PBR material presets &amp; variants configured.
+                Triangle budget: <span className="mono">{budgetNum.toLocaleString()}</span>
               </p>
 
               <div style={{ display: 'flex', gap: '8px' }}>
                 <Link
-                  to="/projects"
+                  to={`/projects?projectId=${encodeURIComponent(proj.id)}`}
                   className="btn btn-pri"
                   style={{ flex: 1, fontSize: '12px', height: '30px', justifyContent: 'center' }}
                 >
@@ -217,7 +219,7 @@ export const AdminDashboard: React.FC = () => {
         <div className="card" style={{ padding: '20px' }}>
           <div className="sechead" style={{ marginBottom: '12px' }}>
             <div>
-              <h3 style={{ fontSize: '14px', fontWeight: 600 }}>Assigned Team Creators</h3>
+              <h3 style={{ fontSize: '14px', fontWeight: 600 }}>Your workspace users</h3>
               <div className="hint">{assignedUsers.length} members in workspace</div>
             </div>
             <div className="sp" />
@@ -278,41 +280,29 @@ export const AdminDashboard: React.FC = () => {
         <div className="card" style={{ padding: '20px' }}>
           <div className="sechead" style={{ marginBottom: '12px' }}>
             <div>
-              <h3 style={{ fontSize: '14px', fontWeight: 600 }}>Pipeline Activity</h3>
-              <div className="hint">Recent 3D material &amp; project updates</div>
+              <h3 style={{ fontSize: '14px', fontWeight: 600 }}>Recent activity</h3>
+              <div className="hint">Latest actions by your workspace</div>
             </div>
           </div>
 
-          <div className="act">
-            <div className="actrow">
-              <span className="dot" style={{ background: 'var(--green)' }} />
-              <div style={{ fontSize: '12px' }}>
-                <b>Arun Prasad</b> updated PBR materials for <b>Damaged Helmet</b>.
-              </div>
-              <span className="t mono">2h ago</span>
+          {recentActivity.length === 0 ? (
+            <div style={{ fontSize: '12px', color: 'var(--ink-3)', padding: '8px 0' }}>No activity in your workspace yet.</div>
+          ) : (
+            <div className="act">
+              {recentActivity.map((log) => (
+                <div key={log.id} className="actrow">
+                  <span
+                    className="dot"
+                    style={{ background: log.status === 'FAILURE' ? 'var(--red, #B23B2E)' : 'var(--green)' }}
+                  />
+                  <div style={{ fontSize: '12px' }}>
+                    <b>{log.userName || log.userEmail}</b> {log.details || log.action}
+                  </div>
+                  <span className="t mono">{new Date(log.timestamp).toLocaleString()}</span>
+                </div>
+              ))}
             </div>
-            <div className="actrow">
-              <span className="dot" style={{ background: 'var(--blue)' }} />
-              <div style={{ fontSize: '12px' }}>
-                <b>Meera Nair</b> published <b>Antique Camera</b> to WebXR embed.
-              </div>
-              <span className="t mono">5h ago</span>
-            </div>
-            <div className="actrow">
-              <span className="dot" style={{ background: 'var(--purple)' }} />
-              <div style={{ fontSize: '12px' }}>
-                <b>Priya Sharma</b> provisioned creator workspace account.
-              </div>
-              <span className="t mono">Yesterday</span>
-            </div>
-            <div className="actrow">
-              <span className="dot" style={{ background: 'var(--ochre)' }} />
-              <div style={{ fontSize: '12px' }}>
-                <b>Client Reviewer</b> submitted approval for <b>Flight Helmet</b>.
-              </div>
-              <span className="t mono">2d ago</span>
-            </div>
-          </div>
+          )}
         </div>
       </div>
 

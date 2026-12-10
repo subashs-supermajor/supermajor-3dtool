@@ -3,6 +3,8 @@ import { SceneConfig, MaterialOverride } from '../../../types';
 import { PaletteIcon, UploadIcon, ChevronRightIcon, ChevronDownIcon, RotateCcwIcon, RotateCwIcon, TrashIcon, CheckCircleIcon } from '../../icons';
 import { useStore } from '../../../state/store';
 import { Flyout } from '../../common/Flyout';
+import { initialMaterialKey } from '../../../utils/materialApply';
+import { EditableSliderValue } from '../../common/EditableSliderValue';
 
 interface MaterialInspectorProps {
   materialId?: string;
@@ -188,21 +190,83 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
   });
 
   const materialsList = config.materials || [];
-  const activeMatName = materialId || config.activeMaterial || availableMaterials[0] || 'Default Material';
+  // The toolbar button can open this panel with a placeholder name ("Default")
+  // that is not a material of the model: use a real one instead, so the panel
+  // shows that material's actual values.
+  const isKnownMaterial = (name?: string) =>
+    !!name && (availableMaterials.includes(name) || (config.materials || []).some((m) => m.name === name));
+  const activeMatName =
+    (isKnownMaterial(materialId) && materialId) ||
+    (isKnownMaterial(config.activeMaterial) && config.activeMaterial) ||
+    availableMaterials[0] ||
+    materialId ||
+    config.activeMaterial ||
+    'Default Material';
   const currentMat =
     materialsList.find((m) => m.name === activeMatName) || {
       id: 'mat_' + activeMatName,
       name: activeMatName,
       baseColor: undefined,
-      roughness: 0.5,
-      metalness: 0.0,
-      opacity: 1.0,
-      alphaMode: 'OPAQUE' as const,
+      // Unset until the user changes them: the model keeps its own values.
+      roughness: undefined,
+      metalness: undefined,
+      opacity: undefined,
+      alphaMode: undefined,
       presetName: undefined,
       textureUrl: undefined,
       textureRotation: 0,
       textureScale: 1,
     };
+
+  // Re-read the model's values whenever a 3D viewer finishes loading. Listened
+  // for on the whole document (capture phase), because the viewer element is
+  // replaced when a model or Preview mode changes, and its 'load' doesn't bubble.
+  const [, setModelLoadTick] = useState(0);
+  useEffect(() => {
+    const onLoad = (e: Event) => {
+      if ((e.target as Element | null)?.tagName === 'MODEL-VIEWER') {
+        // After the editor has recorded the model's original values.
+        window.setTimeout(() => setModelLoadTick((t) => t + 1), 0);
+      }
+    };
+    document.addEventListener('load', onLoad, true);
+    // The model may already be loaded when the panel opens.
+    const t = window.setTimeout(() => setModelLoadTick((n) => n + 1), 300);
+    return () => {
+      document.removeEventListener('load', onLoad, true);
+      window.clearTimeout(t);
+    };
+  }, []);
+
+  // The model's own values for this material, shown until the user changes them.
+  // Taken from the values captured when the model loaded (not the live material,
+  // which a selection highlight or an earlier edit may have changed), and only
+  // from a loaded material: variant-only materials share names but have no data.
+  const modelMat = (() => {
+    try {
+      const mv: any = document.querySelector('.well model-viewer');
+      const mats: any[] = mv?.model?.materials || [];
+      const idx = mats.findIndex((x: any) => x && x.name === activeMatName && x.isLoaded !== false);
+      if (idx < 0) return null;
+      const initial = mv?.__initialMaterials?.get?.(initialMaterialKey(idx));
+      if (initial) {
+        return {
+          metalness: initial.metallicFactor as number,
+          roughness: initial.roughnessFactor as number,
+          opacity: (initial.baseColorFactor?.[3] ?? 1) as number,
+        };
+      }
+      const pbr = mats[idx]?.pbrMetallicRoughness;
+      if (!pbr) return null;
+      return {
+        metalness: pbr.metallicFactor as number,
+        roughness: pbr.roughnessFactor as number,
+        opacity: (pbr.baseColorFactor?.[3] ?? 1) as number,
+      };
+    } catch {
+      return null;
+    }
+  })();
 
   const updateCurrentMaterial = (updater: (prev: MaterialOverride) => MaterialOverride) => {
     const updated = updater(currentMat);
@@ -462,7 +526,7 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
                 fontFamily: 'Space Mono, monospace',
               }}
             >
-              {currentMat.baseColor || '#FFFFFF'}
+              {currentMat.baseColor }
             </span>
             <span className="pv" style={{ background: currentMat.baseColor || '#FFFFFF' }} />
             <span className="cv">
@@ -522,9 +586,21 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
               <span className="lbl" style={{ fontSize: '11px' }}>
                 Rotation Angle
               </span>
-              <span className="val" style={{ fontSize: '11px', fontFamily: 'Space Mono, monospace' }}>
-                {Math.round(currentMat.textureRotation || 0)}°
-              </span>
+              <EditableSliderValue
+                ariaLabel="Rotation Angle value"
+                value={Math.round(currentMat.textureRotation || 0)}
+                min={0}
+                max={360}
+                step={1}
+                suffix="°"
+                style={{ fontSize: '11px' }}
+                onChange={(v) =>
+                  updateCurrentMaterial((prev) => ({
+                    ...prev,
+                    textureRotation: v,
+                  }))
+                }
+              />
             </div>
             <input
               type="range"
@@ -597,9 +673,22 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
               <span className="lbl" style={{ fontSize: '11px' }}>
                 Texture Scale (Tiling)
               </span>
-              <span className="val" style={{ fontSize: '11px', fontFamily: 'Space Mono, monospace' }}>
-                {(currentMat.textureScale || 1).toFixed(1)}x
-              </span>
+              <EditableSliderValue
+                ariaLabel="Texture Scale value"
+                value={currentMat.textureScale || 1}
+                min={0.2}
+                max={4.0}
+                step={0.1}
+                decimals={1}
+                suffix="x"
+                style={{ fontSize: '11px' }}
+                onChange={(v) =>
+                  updateCurrentMaterial((prev) => ({
+                    ...prev,
+                    textureScale: v,
+                  }))
+                }
+              />
             </div>
             <input
               type="range"
@@ -655,16 +744,28 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
             <span className="lbl" style={{ fontSize: '11px' }}>
               Metalness
             </span>
-            <span className="val" style={{ fontSize: '11px' }}>
-              {Math.round((currentMat.metalness ?? 0) * 100)}%
-            </span>
+            <EditableSliderValue
+              ariaLabel="Metalness value"
+              value={Math.round((currentMat.metalness ?? modelMat?.metalness ?? 0) * 100)}
+              min={0}
+              max={100}
+              step={1}
+              suffix="%"
+              style={{ fontSize: '11px' }}
+              onChange={(v) =>
+                updateCurrentMaterial((prev) => ({
+                  ...prev,
+                  metalness: v / 100,
+                }))
+              }
+            />
           </div>
           <input
             type="range"
             min="0"
             max="1"
             step="0.01"
-            value={currentMat.metalness ?? 0}
+            value={currentMat.metalness ?? modelMat?.metalness ?? 0}
             onChange={(e) =>
               updateCurrentMaterial((prev) => ({
                 ...prev,
@@ -677,16 +778,28 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
             <span className="lbl" style={{ fontSize: '11px' }}>
               Roughness
             </span>
-            <span className="val" style={{ fontSize: '11px' }}>
-              {Math.round((currentMat.roughness ?? 0.5) * 100)}%
-            </span>
+            <EditableSliderValue
+              ariaLabel="Roughness value"
+              value={Math.round((currentMat.roughness ?? modelMat?.roughness ?? 0.5) * 100)}
+              min={0}
+              max={100}
+              step={1}
+              suffix="%"
+              style={{ fontSize: '11px' }}
+              onChange={(v) =>
+                updateCurrentMaterial((prev) => ({
+                  ...prev,
+                  roughness: v / 100,
+                }))
+              }
+            />
           </div>
           <input
             type="range"
             min="0"
             max="1"
             step="0.01"
-            value={currentMat.roughness ?? 0.5}
+            value={currentMat.roughness ?? modelMat?.roughness ?? 0.5}
             onChange={(e) =>
               updateCurrentMaterial((prev) => ({
                 ...prev,
@@ -699,16 +812,30 @@ export const MaterialInspector: React.FC<MaterialInspectorProps> = ({
             <span className="lbl" style={{ fontSize: '11px' }}>
               Opacity
             </span>
-            <span className="val" style={{ fontSize: '11px' }}>
-              {Math.round((currentMat.opacity ?? 1.0) * 100)}%
-            </span>
+            <EditableSliderValue
+              ariaLabel="Opacity value"
+              value={Math.round((currentMat.opacity ?? modelMat?.opacity ?? 1.0) * 100)}
+              min={5}
+              max={100}
+              step={1}
+              suffix="%"
+              style={{ fontSize: '11px' }}
+              onChange={(v) => {
+                const next = v / 100;
+                updateCurrentMaterial((prev) => ({
+                  ...prev,
+                  opacity: next,
+                  alphaMode: next < 0.99 ? 'BLEND' : 'OPAQUE',
+                }));
+              }}
+            />
           </div>
           <input
             type="range"
             min="0.05"
             max="1"
             step="0.01"
-            value={currentMat.opacity ?? 1.0}
+            value={currentMat.opacity ?? modelMat?.opacity ?? 1.0}
             onChange={(e) =>
               updateCurrentMaterial((prev) => ({
                 ...prev,

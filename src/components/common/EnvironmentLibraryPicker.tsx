@@ -1,7 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ENVS, ENV_CATEGORIES } from '../../state/store';
 import { ChevronDownIcon, ChevronRightIcon, SearchIcon } from '../icons';
 import { EnvSphereGrid } from './EnvSphereGrid';
+
+// Remembers environments already loaded in this session so subsequent switches are instant.
+const loadedEnvIds = new Set<string>();
 
 interface EnvironmentLibraryPickerProps {
   activeId: string;
@@ -18,6 +21,41 @@ export const EnvironmentLibraryPicker: React.FC<EnvironmentLibraryPickerProps> =
   const [envCategory, setEnvCategory] = useState<string>('all');
   const [isCategoryOpen, setIsCategoryOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [loadingEnvId, setLoadingEnvId] = useState<string | null>(null);
+  const selectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (activeId) loadedEnvIds.add(activeId);
+  }, [activeId]);
+
+  useEffect(() => {
+    return () => {
+      if (selectTimerRef.current !== null) {
+        window.clearTimeout(selectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSelectWithDelay = (id: string) => {
+    if (id === loadingEnvId) return;
+    if (id === activeId && !loadingEnvId) return;
+    if (selectTimerRef.current !== null) {
+      window.clearTimeout(selectTimerRef.current);
+      selectTimerRef.current = null;
+    }
+    if (loadedEnvIds.has(id)) {
+      setLoadingEnvId(null);
+      onSelect(id);
+      return;
+    }
+    setLoadingEnvId(id);
+    selectTimerRef.current = window.setTimeout(() => {
+      selectTimerRef.current = null;
+      loadedEnvIds.add(id);
+      setLoadingEnvId(null);
+      onSelect(id);
+    }, 3000);
+  };
 
   const q = searchQuery.trim().toLowerCase();
 
@@ -139,7 +177,12 @@ export const EnvironmentLibraryPicker: React.FC<EnvironmentLibraryPickerProps> =
               )}
             </div>
           ) : (
-            <EnvSphereGrid envs={filteredEnvs} activeId={activeId} onSelect={onSelect} />
+            <EnvSphereGrid
+              envs={filteredEnvs}
+              activeId={activeId}
+              loadingId={loadingEnvId}
+              onSelect={handleSelectWithDelay}
+            />
           )}
         </>
       )}
