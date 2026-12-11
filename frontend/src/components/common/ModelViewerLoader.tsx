@@ -53,16 +53,19 @@ export const ModelViewerLoader: React.FC<ModelViewerLoaderProps> = ({
 
   const subtitle = isError
     ? error || 'The 3D model asset could not be loaded. Please check your connection and try again.'
-    : modelName || 'High-fidelity 3D Asset';
+    : modelName === undefined
+    ? 'High-fidelity 3D Asset'
+    : modelName;
 
   if (appearance === 'product' || appearance === 'editor') {
     const pct = Math.min(100, Math.round(progress));
     const b = appearance === 'product' ? 'pubp-loading' : 'mvl';
+    const subText = note && !isError ? note : subtitle;
     return (
       <div id="model-viewer-loader-overlay" className={`${b} ${b}--stage`} role={isError ? 'alert' : 'status'} aria-live="polite">
         {!isError && <span className={`${b}__spinner`} aria-hidden="true" />}
         <p className={`${b}__title`}>{title}</p>
-        <p className={`${b}__text`}>{note && !isError ? note : subtitle}</p>
+        {subText && <p className={`${b}__text`}>{subText}</p>}
         {!isError && (
           <span className={`${b}__bar`} aria-hidden="true">
             <span style={progress > 0 ? { width: `${Math.max(pct, 8)}%`, animation: 'none', left: 0 } : undefined} />

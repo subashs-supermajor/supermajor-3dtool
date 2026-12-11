@@ -38,6 +38,13 @@ import {
   syncDefaultVariantLabel,
 } from '../../utils/variantIsolation';
 import { useAuth } from '../../context/AuthContext';
+import {
+  WelcomeModal,
+  TutorialsModal,
+  hasSeenWelcome,
+  markWelcomeSeen,
+  OPEN_TUTORIALS_EVENT,
+} from '../../components/onboarding/WelcomeTour';
 import { Rail } from '../../components/shell/Rail';
 import { Sidebar, MainView } from '../../components/shell/Sidebar';
 import { AppSidebar } from '../../components/layout/AppSidebar';
@@ -79,7 +86,9 @@ import { CategoryModal } from '../../components/modals/CategoryModal';
 import { VersionCompareModal } from '../../components/modals/VersionCompareModal';
 import { computeConfigChangeSummary, listVersionDifferences, sceneKey, versionDisplayName } from '../../utils/versionDiff';
 import { isHotspotInScope } from '../../utils/hotspotScope';
-import { deleteModelFile, saveModelFile, registerLiveBlob, saveJSONRecord } from '../../services/db/modelStorage';
+import { deleteModelFile, saveModelFile, registerLiveBlob } from '../../services/db/modelStorage';
+import { writeProjectList, slimProjectList } from '../../services/db/projectList';
+import { bytesToMb } from '../../utils/formatSize';
 import { convertGltfPbrIfNeeded } from '../../utils/gltfPbrConverter';
 import { RotateNotice } from '../../components/common/RotateNotice';
 import { createDefaultVectaryClip } from '../../utils/animationEngine';
@@ -470,7 +479,7 @@ export const StudioWorkspacePage: React.FC = () => {
       console.warn('gltfPbrConverter: skipping conversion, using original file:', err);
     }
     const src = URL.createObjectURL(fileForUpload);
-    const mb = parseFloat((file.size / (1024 * 1024)).toFixed(2));
+    const mb = bytesToMb(file.size);
     registerLiveBlob(variantId, src);
     registerLiveBlob(src, src);
     await saveModelFile(variantId, fileForUpload);
@@ -530,7 +539,7 @@ export const StudioWorkspacePage: React.FC = () => {
     }
 
     const blobUrl = URL.createObjectURL(file);
-    const mb = parseFloat((file.size / (1024 * 1024)).toFixed(2));
+    const mb = bytesToMb(file.size);
 
     const currentModelId = activeModel?.id || lastCreatedRef.current?.modelId;
     const currentProjectId = activeProject?.id || lastCreatedRef.current?.projectId;
@@ -781,6 +790,23 @@ export const StudioWorkspacePage: React.FC = () => {
   const [isPreviewMode, setIsPreviewMode] = useState(false);
   const [sceneDetailedStats, setSceneDetailedStats] = useState<SceneDetailedStats | undefined>(undefined);
 
+  // First visit to the editor: a welcome, then the tutorials. Help ▸ Tutorials
+  // reopens the tutorials later.
+  const tourUserKey = currentUser?.id || currentUser?.email || '';
+  const [tourStep, setTourStep] = useState<'welcome' | 'tutorials' | null>(null);
+  useEffect(() => {
+    if (appMode === 'editor' && tourUserKey && !hasSeenWelcome(tourUserKey)) setTourStep('welcome');
+  }, [appMode, tourUserKey]);
+  useEffect(() => {
+    const open = () => setTourStep('tutorials');
+    window.addEventListener(OPEN_TUTORIALS_EVENT, open);
+    return () => window.removeEventListener(OPEN_TUTORIALS_EVENT, open);
+  }, []);
+  const finishWelcome = (next: 'tutorials' | null) => {
+    if (tourUserKey) markWelcomeSeen(tourUserKey);
+    setTourStep(next);
+  };
+
   const handlePreview = (modelId: string) => {
     handleOpenEditor(modelId);
     setIsPreviewMode(true);
@@ -836,10 +862,17 @@ export const StudioWorkspacePage: React.FC = () => {
       }
       : null);
 
+  // When a specific model or project was asked for (e.g. a new project opened
+  // in a new tab before its data arrived), never show another project's model
+  // in its place: that loaded e.g. the first project's model with its progress
+  // bar instead of the empty new project.
+  const askedForSpecific = Boolean(activeModelId || selectedProjectId);
   const activeModel: ModelItem | null =
     activeModelFound?.model ||
-    (!isNewParam ? activeProject?.models?.[0] : null) ||
-    (!isNewParam ? projects[0]?.models?.[0] : null) ||
+    (!isNewParam && (!activeModelId || !selectedProjectId || activeProject?.id === selectedProjectId)
+      ? activeProject?.models?.[0]
+      : null) ||
+    (!isNewParam && !askedForSpecific ? projects[0]?.models?.[0] : null) ||
     (appMode === 'editor' || urlModeParam === 'editor' || isNewParam
       ? {
         id: activeModelId || 'm_default',
@@ -1130,17 +1163,9 @@ export const StudioWorkspacePage: React.FC = () => {
       if (binned.includes(updatedModel.id)) return;
     } catch { }
 
-    let projectList: ProjectItem[] = [];
-    try {
-      const raw = localStorage.getItem(prefix + 'projects');
-      if (raw) {
-        projectList = JSON.parse(raw);
-      }
-    } catch { }
-
-    if (!Array.isArray(projectList) || projectList.length === 0) {
-      projectList = [...(projects || [])];
-    }
+    // The full list in memory (localStorage only has a slim quick-start copy,
+    // which must never be saved back over the full list in IndexedDB).
+    let projectList: ProjectItem[] = [...(projects || [])];
 
     if (deletedIds.size > 0) {
       projectList = projectList.filter((p) => !deletedIds.has(p.id));
@@ -1174,17 +1199,11 @@ export const StudioWorkspacePage: React.FC = () => {
       projectList.push(updatedProj);
     }
 
+    // Full list to IndexedDB, slim copy to localStorage; other tabs are told
+    // once the full list is saved.
+    void writeProjectList(prefix, projectList);
     try {
-      localStorage.setItem(prefix + 'projects', JSON.stringify(projectList));
-      localStorage.setItem(`sm_project_${targetProjId}`, JSON.stringify(updatedProj));
-      // Notify other open tabs (e.g. Home page) immediately
-      localStorage.setItem('sm_projects_updated_time', String(Date.now()));
-    } catch (err) {
-      console.warn('Failed to save project synchronously to localStorage:', err);
-    }
-
-    try {
-      saveJSONRecord(prefix + 'projects', projectList).catch(() => { });
+      localStorage.setItem(`sm_project_${targetProjId}`, JSON.stringify(slimProjectList([updatedProj])[0]));
     } catch { }
 
     try {
@@ -1194,14 +1213,23 @@ export const StudioWorkspacePage: React.FC = () => {
 
   // Leaving the editor: save, then go Home. With Autosave on there is nothing to
   // confirm, so it happens straight away; otherwise the visitor is asked first.
+  // Set when the app itself is leaving (Back to Workspace): the work is already
+  // saved, so the browser's "Leave site?" question is skipped. Closing the tab
+  // or reloading it yourself still asks.
+  const leavingOnPurposeRef = useRef(false);
   const saveAndExit = () => {
     saveCurrentProjectSync();
     refreshProjects();
     showToast('Project saved successfully');
     if (window.opener && window.history.length <= 1) {
+      leavingOnPurposeRef.current = true;
       try {
         window.close();
       } catch { }
+      // If the browser refused to close the tab, it stays and asks again later.
+      window.setTimeout(() => {
+        leavingOnPurposeRef.current = false;
+      }, 1000);
     }
     handleNavigate('home', null);
   };
@@ -1224,6 +1252,9 @@ export const StudioWorkspacePage: React.FC = () => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       // Synchronously flush changes to ensure data is saved if user confirms exit
       saveCurrentProjectSync();
+
+      // Back to Workspace already saved everything: no question.
+      if (leavingOnPurposeRef.current) return;
 
       // Modern standard way to trigger browser leave confirmation modal
       e.preventDefault();
@@ -2404,6 +2435,15 @@ export const StudioWorkspacePage: React.FC = () => {
           }}
         />
 
+
+        {tourStep === 'welcome' && (
+          <WelcomeModal
+            firstName={currentUser?.firstName}
+            onStart={() => finishWelcome('tutorials')}
+            onClose={() => finishWelcome(null)}
+          />
+        )}
+        {tourStep === 'tutorials' && <TutorialsModal onClose={() => setTourStep(null)} />}
 
         <VersionCompareModal
           isOpen={!!compareVersion}

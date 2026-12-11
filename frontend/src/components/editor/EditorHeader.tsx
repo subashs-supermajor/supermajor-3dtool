@@ -21,7 +21,9 @@ import {
   PinIcon,
   PlayIcon,
   HistoryIcon,
+  HelpCircleIcon,
 } from '../icons';
+import { OPEN_TUTORIALS_EVENT } from '../onboarding/WelcomeTour';
 import { UserBadge } from '../common/UserBadge';
 import { SharePopover } from './SharePopover';
 import { configFingerprint } from '../../utils/versionSnapshot';
@@ -919,6 +921,16 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
           style={{ opacity: canRedo ? 1 : 0.45, cursor: canRedo ? 'pointer' : 'default' }}
         >
           <RedoIcon size={13} />
+        </button>
+
+        <button
+          type="button"
+          className="ib"
+          aria-label="Tutorials"
+          title="Tutorials"
+          onClick={() => window.dispatchEvent(new CustomEvent(OPEN_TUTORIALS_EVENT))}
+        >
+          <HelpCircleIcon size={14} />
         </button>
         <UserBadge />
         <button

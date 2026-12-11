@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { isMfaRequiredByPolicy, isAdminRole } from '../../services/auth/mfaPolicy';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../services/db/database';
+import { clearProjectList } from '../../services/db/projectList';
 import { authApi } from '../../services/api/authApi';
 import { PasswordInput } from '../../components/auth/PasswordInput';
 import { PasswordStrength } from '../../components/auth/PasswordStrength';
@@ -307,8 +308,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ embedded = false }) =>
       // 4. Remove user-specific storage keys
       const userKey = userId || userEmail;
       const prefix = `supermajor_${userKey}_`;
+      // The project list: the full copy in IndexedDB and the quick-start copy.
+      await clearProjectList(prefix).catch(() => {});
       try {
-        localStorage.removeItem(prefix + 'projects');
         localStorage.removeItem(prefix + 'archived');
         localStorage.removeItem(prefix + 'activity');
         localStorage.removeItem(prefix + 'org');

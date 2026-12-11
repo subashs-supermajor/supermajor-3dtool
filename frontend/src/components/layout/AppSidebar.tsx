@@ -163,7 +163,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
         <aside className={`side ${collapsed ? 'collapsed' : ''}`} style={{ height: '100%' }}>
           <div className="side-h">
             <Link to="/projects" style={{ display: 'block', marginBottom: '12px', textDecoration: 'none' }}>
-              <span className="brand-name">Super Major</span>
+              <img src="/Super Major Black.webp" alt="Super Major" style={{ height: '22px', width: 'auto', display: 'block' }} />
             </Link>
             <h2 title={userDisplayName} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {userDisplayName}
@@ -178,7 +178,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
                 title="Super Major"
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '4px 0 10px', textDecoration: 'none' }}
               >
-                <span className="brand-mark">SM</span>
+                <img src="/fav-icon.webp" alt="Super Major" style={{ width: '28px', height: '28px', borderRadius: '7px', display: 'block' }} />
               </Link>
             )}
             <NavLink
@@ -311,9 +311,9 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ collapsed = false, onTog
           title="Super Major"
         >
           {collapsed ? (
-            <span className="brand-mark">SM</span>
+            <img src="/fav-icon.webp" alt="Super Major" style={{ width: '28px', height: '28px', borderRadius: '7px', display: 'block' }} />
           ) : (
-            <span className="brand-name">Super Major</span>
+            <img src="/Super Major Black.webp" alt="Super Major" style={{ height: '22px', width: 'auto', display: 'block' }} />
           )}
         </Link>
 

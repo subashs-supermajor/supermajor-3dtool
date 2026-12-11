@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
+import { formatModelSize } from '../../utils/formatSize';
 import { ModelItem } from '../../types';
 import { MoreDotsIcon, EyeIcon, ArchiveIcon, CloseIcon } from '../icons';
 import { Menu } from './Menu';
@@ -11,11 +12,22 @@ import { getDefaultProjectModelSrc } from '../../utils/modelFallback';
 interface ModelCardProps {
   model: ModelItem;
   isArchived?: boolean;
+  selectMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (modelId: string) => void;
   onOpen: (modelId: string) => void;
   onPreview: (modelId: string) => void;
 }
 
-export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, onOpen, onPreview }) => {
+export const ModelViewerCard: React.FC<ModelCardProps> = ({
+  model,
+  isArchived,
+  selectMode = false,
+  isSelected = false,
+  onToggleSelect,
+  onOpen,
+  onPreview,
+}) => {
   const { duplicateModel, archiveModel, restoreModel, moveModelToBin } = useStore();
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -117,7 +129,7 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
           run: () => restoreModel(model.id),
         },
         {
-          text: 'Move to Recycle bin',
+          text: 'Delete',
           icon: <CloseIcon size={14} />,
           danger: true,
           run: () => setConfirmDeleteOpen(true),
@@ -144,7 +156,7 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
           run: () => archiveModel(model.id),
         },
         {
-          text: 'Move to Recycle bin',
+          text: 'Delete',
           icon: <CloseIcon size={14} />,
           danger: true,
           run: () => setConfirmDeleteOpen(true),
@@ -153,32 +165,45 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
 
   return (
     <div
-      className="card"
+      className={`card ${selectMode ? 'is-selectable' : ''} ${selectMode && isSelected ? 'is-selected' : ''}`}
       style={{ cursor: 'pointer' }}
-      role="link"
+      role={selectMode ? 'checkbox' : 'link'}
+      aria-checked={selectMode ? isSelected : undefined}
       tabIndex={0}
-      aria-label={`Open ${model.name} in editor`}
-      onClick={() => onOpen(model.id)}
+      aria-label={selectMode ? `Select ${model.name}` : `Open ${model.name} in editor`}
+      onClick={() => (selectMode ? onToggleSelect?.(model.id) : onOpen(model.id))}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
-          onOpen(model.id);
+          if (selectMode) onToggleSelect?.(model.id);
+          else onOpen(model.id);
         }
       }}
     >
       <div className="thumb">
-        <div className="badge">{getStatusChip(model.status)}</div>
-        <button
-          ref={moreBtnRef}
-          className="more"
-          aria-label={`Options for ${model.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            setMenuOpen(true);
-          }}
-        >
-          <MoreDotsIcon size={14} />
-        </button>
+        {selectMode && (
+          <span className={`folder-check ${isSelected ? 'on' : ''}`} aria-hidden="true">
+            {isSelected && (
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path d="M2.5 6.2l2.3 2.3 4.7-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+          </span>
+        )}
+        {!selectMode && <div className="badge">{getStatusChip(model.status)}</div>}
+        {!selectMode && (
+          <button
+            ref={moreBtnRef}
+            className="more"
+            aria-label={`Options for ${model.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen(true);
+            }}
+          >
+            <MoreDotsIcon size={14} />
+          </button>
+        )}
         {hasImportedModel && savedImage ? (
           // The image saved from the editor (its lighting, colours and materials).
           <img
@@ -227,7 +252,7 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
           )}
         </div>
         <div className="sub">
-          <span className="mono">{(model.mb || 0).toFixed(1)} MB</span>
+          <span className="mono">{formatModelSize(model.mb)}</span>
           <span>·</span>
           <span title="Last worked date and time">{formatLastWorked(model.updated)}</span>
         </div>
@@ -244,10 +269,10 @@ export const ModelViewerCard: React.FC<ModelCardProps> = ({ model, isArchived, o
       <div onClick={(e) => e.stopPropagation()}>
         <ConfirmDeleteModal
           isOpen={confirmDeleteOpen}
-          title="Move model to Recycle bin"
+          title="Move to Recycle bin"
           itemName={model.name}
           itemType="model"
-          confirmLabel="Move to Recycle bin"
+          confirmLabel="Delete"
           message={
             <>
               <strong style={{ color: 'var(--ink)' }}>"{model.name}"</strong> will be removed from {isArchived ? 'Archived' : 'its project'}.

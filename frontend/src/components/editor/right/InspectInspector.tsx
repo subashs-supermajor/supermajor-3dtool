@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatModelSize } from '../../../utils/formatSize';
 import { ModelItem, ProjectItem } from '../../../types';
 import { ChartIcon, CheckCircleIcon, AlertTriangleIcon, AlertCircleIcon } from '../../icons';
 import { useStore } from '../../../state/store';
@@ -35,7 +36,7 @@ export const InspectInspector: React.FC<InspectInspectorProps> = ({
     { title: 'Triangles', value: stats.tris.toLocaleString(), status: triStatus },
     { title: 'Budget', value: budget.toLocaleString(), status: 'pass' },
     { title: 'Materials', value: String(stats.materials), status: 'pass' },
-    { title: 'File size', value: `${stats.mb.toFixed(1)} MB`, status: sizeStatus },
+    { title: 'File size', value: formatModelSize(stats.mb), status: sizeStatus },
   ];
 
   const loadSecs = stats.mb / 1.5;

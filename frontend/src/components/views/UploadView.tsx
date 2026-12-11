@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { BoxIcon, UploadIcon, CheckCircleIcon, AlertTriangleIcon, AlertCircleIcon } from '../icons';
+import React, { useEffect, useRef, useState } from 'react';
+import { BoxIcon, CheckCircleIcon, AlertTriangleIcon, AlertCircleIcon } from '../icons';
 import { useStore, GLTF_MODELS_BASE } from '../../state/store';
 import { uploadTooLargeMessage } from '../../utils/uploadLimit';
 import { useAuth } from '../../context/AuthContext';
@@ -7,6 +7,7 @@ import { ValidationRuleResult } from '../../types';
 import { saveModelFile, registerLiveBlob } from '../../services/db/modelStorage';
 import { saveAssetMetadata, getAwsConfig } from '../../services/s3Service';
 import { convertGltfPbrIfNeeded } from '../../utils/gltfPbrConverter';
+import { SAMPLE_MODELS, SampleModelId, sampleModelFile, sampleThumbnails, isSampleFile } from '../../utils/sampleModels';
 
 interface UploadViewProps {
   targetProjectId?: string | null;
@@ -35,6 +36,17 @@ export const UploadView: React.FC<UploadViewProps> = ({
   const [pending, setPending] = useState<PendingModel | null>(null);
   const [pendingFile, setPendingFile] = useState<File | Blob | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [loadingSample, setLoadingSample] = useState<SampleModelId | null>(null);
+  const [sampleThumbs, setSampleThumbs] = useState<Map<SampleModelId, string>>(() => new Map());
+
+  useEffect(() => {
+    if (pending || sampleThumbs.size >= SAMPLE_MODELS.length) return;
+    let alive = true;
+    sampleThumbnails().then((m) => alive && setSampleThumbs(new Map(m)));
+    return () => {
+      alive = false;
+    };
+  }, [pending, sampleThumbs.size]);
 
   const handleFile = async (file: File) => {
     if (!/\.(glb|gltf)$/i.test(file.name)) {
@@ -44,10 +56,12 @@ export const UploadView: React.FC<UploadViewProps> = ({
       showUnsupportedModal(file.name, projectColor);
       return;
     }
-    const tooLarge = uploadTooLargeMessage(file, maxUploadMb);
-    if (tooLarge) {
-      showToast(tooLarge);
-      return;
+    if (!isSampleFile(file)) {
+      const tooLarge = uploadTooLargeMessage(file, maxUploadMb);
+      if (tooLarge) {
+        showToast(tooLarge);
+        return;
+      }
     }
     const name = file.name.replace(/\.(glb|gltf)$/i, '');
     const mb = file.size / (1024 * 1024);
@@ -234,14 +248,17 @@ export const UploadView: React.FC<UploadViewProps> = ({
         </div>
 
         <div
-          className={`drop ${isDragging ? 'hot' : ''}`}
+          className={`stage-empty ${isDragging ? 'is-drag' : ''}`}
+          style={{ minHeight: 'calc(100vh - 200px)', borderRadius: '16px', border: '1px solid var(--line)' }}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
           }}
           onDragLeave={(e) => {
             e.preventDefault();
-            setIsDragging(false);
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setIsDragging(false);
+            }
           }}
           onDrop={(e) => {
             e.preventDefault();
@@ -250,18 +267,70 @@ export const UploadView: React.FC<UploadViewProps> = ({
             if (f) handleFile(f);
           }}
         >
-          <div className="ic">
-            <UploadIcon size={20} />
+          <div className="se-glow" aria-hidden="true" />
+          <div className="se-floor" aria-hidden="true">
+            <div className="se-floor-grid" />
           </div>
-          <h3>Drop a GLB here</h3>
-          <p>Or pick one to try the flow without a file of your own.</p>
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn btn-pri" onClick={() => fileInputRef.current?.click()}>
-              Choose file
-            </button>
-            <button className="btn btn-sec" onClick={handleSample}>
-              Use a sample
-            </button>
+          <div className="se-shadow" aria-hidden="true" />
+
+          <div
+            className="se-zone"
+            role="button"
+            tabIndex={0}
+            aria-label="Import a 3D model: drop a .glb or .gltf file, or press to browse"
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+          >
+            <div className="se-cube-wrap" aria-hidden="true">
+              <div className="se-cube">
+                <span className="f1" /><span className="f2" /><span className="f3" />
+                <span className="f4" /><span className="f5" /><span className="f6" />
+              </div>
+            </div>
+            <div className="se-title">{isDragging ? 'Drop to import' : 'Import 3D Model'}</div>
+            <div className="se-sub">
+              {isDragging ? 'Release to add the model to this project' : 'Drag & drop a .GLB or .GLTF file here (or) Click Browse'}
+            </div>
+            <span className="btn btn-pri se-btn">Browse</span>
+          </div>
+
+          <div className="se-samples" aria-label="Sample models">
+            <div className="se-samples-label">( OR )</div>
+            <div className="se-samples-label">Try a Sample Models</div>
+            <div className="se-samples-row">
+              {SAMPLE_MODELS.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`se-sample ${loadingSample === s.id ? 'is-loading' : ''}`}
+                  disabled={!!loadingSample}
+                  title={`Load the ${s.name} sample`}
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (loadingSample) return;
+                    setLoadingSample(s.id);
+                    try {
+                      await handleFile(await sampleModelFile(s.id));
+                    } catch (err) {
+                      console.error('Sample model failed:', err);
+                      showToast('Could not load the sample');
+                    } finally {
+                      setLoadingSample(null);
+                    }
+                  }}
+                >
+                  <span className="se-sample-img">
+                    {sampleThumbs.get(s.id) ? <img src={sampleThumbs.get(s.id)} alt="" draggable={false} /> : <BoxIcon size={22} />}
+                  </span>
+                  <span className="se-sample-name">{loadingSample === s.id ? 'Loading…' : s.name}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

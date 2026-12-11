@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { formatModelSize } from '../../utils/formatSize';
 import { ModelViewerCard } from '../common/ModelViewerCard';
 import {
   UploadIcon,
@@ -354,7 +355,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   <div className="detail-row__title">{m.name}</div>
                   <div className="detail-row__meta">
                     {getStatusChip(m.status)}
-                    <span className="mono">{(m.mb || 0).toFixed(1)} MB</span>
+                    <span className="mono">{formatModelSize(m.mb)}</span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                       <ClockIcon size={12} />
                       {formatLastWorked(m.updated)}
@@ -441,7 +442,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                         {/* File Size */}
                         <td>
                           <span className="mono" style={{ fontSize: '12px' }}>
-                            {(m.mb || 0).toFixed(1)} MB
+                            {formatModelSize(m.mb)}
                           </span>
                         </td>
 

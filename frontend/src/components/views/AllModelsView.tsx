@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatModelSize } from '../../utils/formatSize';
 import { ModelViewerCard } from '../common/ModelViewerCard';
 import { useStore } from '../../state/store';
 import { ViewModeToggle, CollectionViewMode } from '../common/ViewModeToggle';
@@ -103,7 +104,7 @@ export const AllModelsView: React.FC<AllModelsViewProps> = ({
                       </td>
                       <td>{getStatusChip(m.status)}</td>
                       <td>
-                        <span className="mono" style={{ fontSize: '12px' }}>{(m.mb || 0).toFixed(1)} MB</span>
+                        <span className="mono" style={{ fontSize: '12px' }}>{formatModelSize(m.mb)}</span>
                       </td>
                       <td>
                         <div style={{ fontSize: '12px', color: 'var(--ink-2)', display: 'flex', alignItems: 'center', gap: '5px' }}>
@@ -141,7 +142,7 @@ export const AllModelsView: React.FC<AllModelsViewProps> = ({
                         {m.pname}
                       </span>
                     )}
-                    <span className="mono">{(m.mb || 0).toFixed(1)} MB</span>
+                    <span className="mono">{formatModelSize(m.mb)}</span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                       <ClockIcon size={12} />
                       {formatLastWorked(m.updated)}

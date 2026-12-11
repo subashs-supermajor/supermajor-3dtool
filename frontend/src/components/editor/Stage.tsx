@@ -13,7 +13,9 @@ import {
   ChevronRightIcon,
   EyeOffIcon,
   UploadIcon,
+  BoxIcon,
 } from '../icons';
+import { SAMPLE_MODELS, SampleModelId, sampleModelFile, sampleThumbnails } from '../../utils/sampleModels';
 import { applyModelExplode, getThreeScene } from '../../utils/explodeModel';
 import { highlightMaterialInScene, removeMaterialHighlight, focusCameraOnMaterial } from '../../utils/materialHighlight';
 import { getOrRestoreLiveBlobUrl, isLiveBlobUrl } from '../../services/db/modelStorage';
@@ -512,7 +514,14 @@ export const Stage: React.FC<StageProps> = ({
 
 
   const [loadError, setLoadError] = useState<string | null>(null);
+  // A file is being dragged over the empty stage (drop zone lights up).
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
+  // Sample models offered on the empty stage.
+  const [loadingSample, setLoadingSample] = useState<SampleModelId | null>(null);
+  const [sampleThumbs, setSampleThumbs] = useState<Map<SampleModelId, string>>(() => new Map());
   const [isModelLoading, setIsModelLoading] = useState<boolean>(true);
+  const [isVariantSwitch, setIsVariantSwitch] = useState<boolean>(false);
+  const prevLoaderVariantRef = useRef<string | undefined>(config.activeVariant);
   const [loadingProgress, setLoadingProgress] = useState<number>(0);
   const [loadingStage, setLoadingStage] = useState<ModelLoadingStage>('loading_model');
   const loadStartTimeRef = useRef<number>(Date.now());
@@ -524,6 +533,15 @@ export const Stage: React.FC<StageProps> = ({
     if (isLiveBlobUrl(raw)) return raw;
     return '';
   });
+  // Sample thumbnails are drawn the first time the empty stage shows.
+  useEffect(() => {
+    if (resolvedSrc || sampleThumbs.size >= SAMPLE_MODELS.length) return;
+    let alive = true;
+    sampleThumbnails().then((m) => alive && setSampleThumbs(new Map(m)));
+    return () => {
+      alive = false;
+    };
+  }, [resolvedSrc, sampleThumbs.size]);
   // Built-in looks of the 3D file (glTF material variants): show the one the
   // active variant uses, and apply it again whenever the model reloads.
   const activeFileVariant = activeVariantObj?.fileVariant || null;
@@ -662,10 +680,13 @@ export const Stage: React.FC<StageProps> = ({
   useEffect(() => {
     const modelChanged = prevModelIdRef.current !== model?.id;
     const srcChanged = prevResolvedSrcRef.current !== resolvedSrc;
+    const variantChanged = prevLoaderVariantRef.current !== config.activeVariant;
 
     if (modelChanged || srcChanged) {
       prevModelIdRef.current = model?.id;
       prevResolvedSrcRef.current = resolvedSrc;
+      prevLoaderVariantRef.current = config.activeVariant;
+      setIsVariantSwitch(!modelChanged && variantChanged);
       loadStartTimeRef.current = Date.now();
       modelPivotRef.current = null;
       turntableBaseTransformRef.current = null;
@@ -679,8 +700,10 @@ export const Stage: React.FC<StageProps> = ({
       } else {
         setIsModelLoading(false);
       }
+    } else if (variantChanged) {
+      prevLoaderVariantRef.current = config.activeVariant;
     }
-  }, [model?.id, resolvedSrc]);
+  }, [model?.id, resolvedSrc, config.activeVariant]);
 
   // Debounced live capture of the model to update thumbnail and live preview in leftpanel
   useEffect(() => {
@@ -4944,10 +4967,19 @@ export const Stage: React.FC<StageProps> = ({
         onDragOver={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          if (!resolvedSrc && !isFileDragOver && Array.from(e.dataTransfer.types || []).includes('Files')) {
+            setIsFileDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          // Only when the pointer leaves the stage, not when it moves between children.
+          const next = e.relatedTarget as Node | null;
+          if (!next || !e.currentTarget.contains(next)) setIsFileDragOver(false);
         }}
         onDrop={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          setIsFileDragOver(false);
           const file = e.dataTransfer.files?.[0];
           if (!file) return;
           if (!/\.(glb|gltf)$/i.test(file.name)) {
@@ -4962,19 +4994,13 @@ export const Stage: React.FC<StageProps> = ({
         }}
       >
         {!resolvedSrc && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 10,
-              gap: '14px',
-              padding: '24px',
-            }}
-          >
+          <div className={`stage-empty ${isFileDragOver ? 'is-drag' : ''}`}>
+            {/* A floor and soft light so the empty view reads as a 3D stage. */}
+            <div className="se-glow" aria-hidden="true" />
+            <div className="se-floor" aria-hidden="true">
+              <div className="se-floor-grid" />
+            </div>
+            <div className="se-shadow" aria-hidden="true" />
             {loadError && (
               <div
                 style={{
@@ -4992,36 +5018,75 @@ export const Stage: React.FC<StageProps> = ({
                 {loadError}
               </div>
             )}
+            {/* The whole box is the drop target and opens the file browser on click. */}
             <div
-              style={{
-                width: '64px',
-                height: '64px',
-                borderRadius: '16px',
-                background: 'rgba(0,0,0,0.04)',
-                border: '2px dashed var(--line, #ccc)',
-                display: 'grid',
-                placeItems: 'center',
-                color: 'var(--ink-2, #666)',
+              className="se-zone"
+              role="button"
+              tabIndex={0}
+              aria-label="Import a 3D model: drop a .glb or .gltf file, or press to browse"
+              onClick={(e) => {
+                e.stopPropagation();
+                stageFileInputRef.current?.click();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  stageFileInputRef.current?.click();
+                }
               }}
             >
-              <UploadIcon size={28} />
-            </div>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ink, #16150f)', marginBottom: '4px' }}>
-                {isEmptyVariant ? `Import 3D Model for ${activeVariantObj?.label || 'this variant'}` : 'Import 3D Model'}
+              <div className="se-cube-wrap" aria-hidden="true">
+                <div className="se-cube">
+                  <span className="f1" /><span className="f2" /><span className="f3" />
+                  <span className="f4" /><span className="f5" /><span className="f6" />
+                </div>
               </div>
-              <div style={{ fontSize: '13px', color: 'var(--ink-3, #888)' }}>
-                Drag and drop a .GLB or .GLTF file here, or click to browse
+              <div className="se-title">
+                {isFileDragOver
+                  ? 'Drop to import'
+                  : isEmptyVariant
+                  ? `Import 3D Model for ${activeVariantObj?.label || 'this variant'}`
+                  : 'Import 3D Model'}
+              </div>
+              <div className="se-sub">
+                {isFileDragOver ? 'Release to add the model to this scene' : 'Drag & drop a .GLB or .GLTF file here (or) Click Browse'}
+              </div>
+              <span className="btn btn-pri se-btn">Browse</span>
+            </div>
+            {/* No file to hand? Start from a sample. */}
+            <div className="se-samples" aria-label="Sample models">
+              <div className="se-samples-label">( OR )</div>
+              <div className="se-samples-label">Try a Sample Models</div>
+              <div className="se-samples-row">
+                {SAMPLE_MODELS.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`se-sample ${loadingSample === s.id ? 'is-loading' : ''}`}
+                    disabled={!!loadingSample}
+                    title={`Open ${s.name}`}
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      if (!onImportFile || loadingSample) return;
+                      setLoadingSample(s.id);
+                      try {
+                        onImportFile(await sampleModelFile(s.id));
+                      } catch (err) {
+                        console.error('Sample model failed:', err);
+                        showToast('Could not load the sample');
+                      } finally {
+                        setLoadingSample(null);
+                      }
+                    }}
+                  >
+                    <span className="se-sample-img">
+                      {sampleThumbs.get(s.id) ? <img src={sampleThumbs.get(s.id)} alt="" draggable={false} /> : <BoxIcon size={22} />}
+                    </span>
+                    <span className="se-sample-name">{loadingSample === s.id ? 'Loading…' : s.name}</span>
+                  </button>
+                ))}
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-pri"
-              onClick={() => stageFileInputRef.current?.click()}
-              style={{ padding: '8px 18px', fontSize: '13px', fontWeight: 600 }}
-            >
-              Browse 3D File
-            </button>
             <input
               ref={stageFileInputRef}
               type="file"
@@ -5087,13 +5152,33 @@ export const Stage: React.FC<StageProps> = ({
           <ModelViewerLoader
             loadingStage={loadingStage}
             progress={loadingProgress}
-            modelName={
-              activeVariantObj && activeVariantObj.id !== config.variants[0]?.id
-                ? (activeVariantObj.fileName
+            isVariant={isVariantSwitch}
+            modelName={(() => {
+              const trimmedProj = (projectName || '').trim();
+              const trimmedModel = (model?.name || '').trim();
+              const isUntitledModel =
+                !trimmedModel || trimmedModel === 'Untitled' || trimmedModel === 'Untitled Model';
+              const isUntitledProject = !trimmedProj || trimmedProj === 'Untitled Project';
+
+              if (isVariantSwitch) {
+                return (
+                  activeVariantObj?.label ||
+                  (activeVariantObj?.fileName
                     ? activeVariantObj.fileName.replace(/\.(glb|gltf)$/i, '')
-                    : activeVariantObj.label) || model?.name || '3D Model'
-                : model?.name || activeVariantObj?.label || '3D Model'
-            }
+                    : '') ||
+                  (!isUntitledModel ? trimmedModel : '') ||
+                  ''
+                );
+              }
+
+              if (!model?.src || isUntitledModel || isUntitledProject) {
+                return '';
+              }
+
+              return trimmedProj === trimmedModel
+                ? trimmedModel
+                : `${trimmedProj} · ${trimmedModel}`;
+            })()}
             error={loadError}
             onRetry={() => {
               setLoadError(null);

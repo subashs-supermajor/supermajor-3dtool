@@ -1,7 +1,16 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ProjectItem, ModelItem, RecycleBinEntry, OrgInfo, TeamMember, ActivityItem, EnvPreset, SceneConfig, PublishStatus, LightItem, SavedView, SceneAnimationConfig } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { getModelFile, deleteModelFile, registerLiveBlob, saveJSONRecord, getJSONRecord } from '../services/db/modelStorage';
+import { getModelFile, deleteModelFile, registerLiveBlob, isLiveBlobUrl, saveJSONRecord, getJSONRecord } from '../services/db/modelStorage';
+import { bytesToMb } from '../utils/formatSize';
+import {
+  writeProjectList,
+  readFullProjectList,
+  readQuickProjectList,
+  markProjectListHydrated,
+  isProjectListHydrated,
+  mergeNewerProjects,
+} from '../services/db/projectList';
 import { db } from '../services/db/database';
 import { workspaceSettingsApi, PLATFORM_SPEC_ID } from '../services/api/workspaceSettingsApi';
 import { modelFileKeys, ensureModelFiles } from '../services/db/recycleFiles';
@@ -365,6 +374,7 @@ interface StoreContextType {
   duplicateModel: (modelId: string) => void;
   archiveModel: (modelId: string) => void;
   restoreModel: (modelId: string, targetProjectId?: string) => void;
+  restoreModels: (modelIds: string[]) => void;
   deleteModelPermanently: (modelId: string, options?: { silent?: boolean }) => void;
   publishModel: (modelId: string) => void;
   publishProject: (
@@ -456,9 +466,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             cfg: sanitizeModelConfig(m.cfg),
           })),
         }));
-        try {
-          localStorage.setItem(prefix + 'projects', JSON.stringify(sanitized));
-        } catch { }
+        // This is the quick-start copy; the full list is loaded from IndexedDB
+        // right after (see restoreBlobs) and saved from there on.
         return sanitized;
       }
     } catch { }
@@ -679,48 +688,58 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [refreshTeamMembers]);
 
+  // Reloads the full project list from IndexedDB (e.g. after another tab or the
+  // editor saved it). Returns the list currently shown; the reload lands a moment later.
   const refreshProjects = useCallback((): ProjectItem[] => {
-    try {
-      const rawDeleted = localStorage.getItem(prefix + 'deleted_projects');
-      const deletedIds = new Set<string>(rawDeleted ? JSON.parse(rawDeleted) : []);
-
-      const savedProjects = localStorage.getItem(prefix + 'projects');
-      if (savedProjects) {
-        const parsed: ProjectItem[] = JSON.parse(savedProjects);
-        const filtered = parsed.filter((p) => !isPredefinedProject(p) && !deletedIds.has(p.id));
-        const sanitized = filtered.map((p) => ({
-          ...p,
-          created: normalizeTimestamp(p.created),
-          updatedAt: normalizeTimestamp(p.updatedAt || p.created),
-          models: (p.models || []).map((m) => ({
-            ...m,
-            updated: normalizeTimestamp(m.updated),
-            cfg: sanitizeModelConfig(m.cfg),
-          })),
-        }));
-        setProjects(sanitized);
-
-        // Also check if IndexedDB has any projects not yet in localStorage
-        getJSONRecord<ProjectItem[]>(prefix + 'projects').then((idbSnapshot) => {
-          if (idbSnapshot && Array.isArray(idbSnapshot)) {
-            const idbFiltered = idbSnapshot
-              .filter((p) => !isPredefinedProject(p) && !deletedIds.has(p.id))
-              .map((p) => ({
+    // Before the first full load, the quick-start list is all there is; the
+    // first load (restoreBlobs) brings in the rest.
+    if (!isProjectListHydrated(prefix)) return projects;
+    readFullProjectList(prefix)
+      .then((full) => {
+        if (!full) return;
+        let deletedIds = new Set<string>();
+        try {
+          deletedIds = new Set<string>(JSON.parse(localStorage.getItem(prefix + 'deleted_projects') || '[]'));
+        } catch { }
+        const prevById = new Map((projectsRef.current || []).map((p) => [p.id, p]));
+        const reloaded = full
+            .filter((p) => !isPredefinedProject(p) && !deletedIds.has(p.id))
+            .map((p) => {
+              const prev = prevById.get(p.id);
+              return {
                 ...p,
-                models: (p.models || []).map((m) => ({ ...m, cfg: compactVersionHistory(m.cfg) })),
-              }));
-            const missing = idbFiltered.filter((ip) => !sanitized.some((sp) => sp.id === ip.id));
-            if (missing.length > 0) {
-              setProjects((prev) => [...prev.filter((p) => !deletedIds.has(p.id)), ...missing]);
-            }
-          }
-        }).catch(() => { });
-
-        return sanitized;
-      }
-    } catch (err) {
-      console.warn('Error refreshing projects:', err);
-    }
+                created: normalizeTimestamp(p.created),
+                updatedAt: normalizeTimestamp(p.updatedAt || p.created),
+                models: (p.models || []).map((m) => {
+                  // Keep the live file URLs this tab already restored.
+                  const prevModel = prev?.models?.find((x) => x.id === m.id);
+                  const liveVariantSrc = new Map(
+                    (prevModel?.cfg?.variants || [])
+                      .filter((v) => v.src && isLiveBlobUrl(v.src))
+                      .map((v) => [v.id, v.src as string])
+                  );
+                  let cfg = sanitizeModelConfig(compactVersionHistory(m.cfg));
+                  if (cfg?.variants && liveVariantSrc.size) {
+                    cfg = {
+                      ...cfg,
+                      variants: cfg.variants.map((v) =>
+                        liveVariantSrc.has(v.id) ? { ...v, src: liveVariantSrc.get(v.id) } : v
+                      ),
+                    };
+                  }
+                  return {
+                    ...m,
+                    src: prevModel?.src && isLiveBlobUrl(prevModel.src) ? prevModel.src : m.src,
+                    updated: normalizeTimestamp(m.updated),
+                    cfg,
+                  };
+                }),
+              };
+            });
+        // A change made here since the other tab saved is newer: it stays.
+        setProjects((prev) => mergeNewerProjects(reloaded, prev || []));
+      })
+      .catch((err) => console.warn('Error refreshing projects:', err));
     return projects;
   }, [prefix, projects]);
 
@@ -728,8 +747,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     const handleProjectsStorageUpdate = (e: any) => {
       if (e instanceof StorageEvent) {
+        // Not the quick-start copy's own key: it is written before the full list
+        // reaches IndexedDB. 'sm_projects_updated_time' follows that save.
         if (
-          e.key === prefix + 'projects' ||
           e.key === prefix + 'deleted_projects' ||
           e.key === 'sm_projects_updated_time' ||
           (e.key && e.key.startsWith('sm_project_'))
@@ -737,6 +757,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           refreshProjects();
         }
       } else {
+        // This store's own delete / archive / restore already set the new list.
+        // Reloading it here would read localStorage, which is stale when the
+        // list is too big for it, and would bring the project straight back.
+        const d = (e as CustomEvent)?.detail;
+        if (d && ('deleted' in d || 'archived' in d || 'restored' in d)) return;
         refreshProjects();
       }
     };
@@ -806,16 +831,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const restoreBlobs = async () => {
       let needsUpdate = false;
 
-      // Prefer the full-fidelity IndexedDB snapshot. localStorage silently drops
-      // the projects blob once configs carry inline images (captured snapshots,
-      // variant preview images, hotspot images) past its ~5 MB quota, so the
-      // sync localStorage init above can be a stale copy that is missing them.
-      let baseProjects = projects.filter((p) => !isPredefinedProject(p));
+      // The full list lives in IndexedDB; the list shown so far is the slim
+      // quick-start copy from localStorage (no version history, no inline
+      // pictures). Read for this account directly: on an account switch the
+      // `projects` in this closure still belong to the previous account.
+      // A project deleted after a saved copy was written must not come back.
+      let deletedIds = new Set<string>();
       try {
-        const idbSnapshot = await getJSONRecord<ProjectItem[]>(prefix + 'projects');
+        deletedIds = new Set<string>(JSON.parse(localStorage.getItem(prefix + 'deleted_projects') || '[]'));
+      } catch { }
+      let baseProjects = (readQuickProjectList(prefix) || projects).filter(
+        (p) => !isPredefinedProject(p) && !deletedIds.has(p.id)
+      );
+      try {
+        const idbSnapshot = await readFullProjectList(prefix);
         if (idbSnapshot && Array.isArray(idbSnapshot) && !isCancelled) {
           const filteredIdb = idbSnapshot
-            .filter((p) => !isPredefinedProject(p))
+            .filter((p) => !isPredefinedProject(p) && !deletedIds.has(p.id))
             .map((p) => ({
               ...p,
               models: (p.models || []).map((m) => ({ ...m, cfg: compactVersionHistory(m.cfg) })),
@@ -837,6 +869,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const updatedModels = await Promise.all(
             (p.models || []).map(async (m) => {
               let updatedSrc = m.src;
+              let updatedMb = m.mb;
               if (m.src && (m.src.startsWith('blob:') || !m.src.startsWith('/models/'))) {
                 const storedBlob = await getModelFile(m.id);
                 if (storedBlob) {
@@ -844,6 +877,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   registerLiveBlob(m.id, updatedSrc);
                   registerLiveBlob(updatedSrc, updatedSrc);
                   needsUpdate = true;
+                  // The size shown is the saved file's own, so a lost or zero
+                  // size is filled in again.
+                  const realMb = bytesToMb(storedBlob.size);
+                  if (realMb > 0 && (!m.mb || Math.abs(m.mb - realMb) > 0.01)) updatedMb = realMb;
                 }
               }
 
@@ -874,7 +911,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                         const newVUrl = URL.createObjectURL(vBlob);
                         registerLiveBlob(v.id, newVUrl);
                         registerLiveBlob(newVUrl, newVUrl);
-                        return { ...v, src: newVUrl };
+                        return { ...v, src: newVUrl, mb: bytesToMb(vBlob.size) || v.mb };
                       }
                     }
                     return v;
@@ -894,7 +931,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 needsUpdate = true;
               }
 
-              return { ...m, src: updatedSrc, cfg: updatedCfg };
+              // A model that kept a placeholder name takes its file's name.
+              let updatedName = m.name;
+              const v0: any = updatedCfg?.variants?.[0];
+              const fileName: string | undefined =
+                v0?.fileName || (v0?.name && !/^(variant|default)\b/i.test(v0.name) ? v0.name : undefined);
+              if (updatedSrc && fileName && /^untitled( project| model)?$/i.test((m.name || '').trim())) {
+                const fromFile = fileName.replace(/\.[^/.]+$/, '').trim();
+                if (fromFile) {
+                  updatedName = fromFile;
+                  needsUpdate = true;
+                }
+              }
+
+              return { ...m, name: updatedName, src: updatedSrc, mb: updatedMb, cfg: updatedCfg };
             })
           );
           const populatedModels = updatedModels.filter(
@@ -904,16 +954,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (finalModels.length !== updatedModels.length) {
             needsUpdate = true;
           }
-          return { ...p, models: finalModels };
+          // A project that is still "Untitled Project" with a single named model
+          // takes that model's name (live projects keep theirs: it is in the link).
+          const only = finalModels.length === 1 ? finalModels[0] : null;
+          const projectName =
+            only &&
+            (!p.name || /^untitled project$/i.test(p.name.trim())) &&
+            !/^untitled( project| model)?$/i.test((only.name || '').trim()) &&
+            !isProjectLive(p)
+              ? only.name
+              : p.name;
+          if (projectName !== p.name) needsUpdate = true;
+          return { ...p, name: projectName, models: finalModels };
         })
       );
 
-      if (needsUpdate && !isCancelled) {
-        setProjects(updatedProjects);
-      }
+      if (isCancelled) return;
+      // From here on this tab saves the full list (see writeProjectList).
+      markProjectListHydrated(prefix);
+      // Always set it, so the full list (and, the first time, the move from
+      // localStorage) gets saved. Projects created while this was loading stay.
+      setProjects((prev) => {
+        const current = prev || [];
+        const loaded = new Set(updatedProjects.map((p) => p.id));
+        const createdMeanwhile = current.filter(
+          (p) => !loaded.has(p.id) && !deletedIds.has(p.id) && !isPredefinedProject(p)
+        );
+        // A change made while this loaded is newer than what was read: it stays.
+        return [...mergeNewerProjects(updatedProjects, current), ...createdMeanwhile.filter((p) => !updatedProjects.some((u) => u.id === p.id))];
+      });
     };
 
-    restoreBlobs();
+    // On failure the full list is not marked loaded, so the slim copy can never
+    // be saved over it; changes still reach the quick-start copy.
+    restoreBlobs().catch((err) => console.warn('Loading the saved projects failed:', err));
 
     return () => {
       isCancelled = true;
@@ -933,16 +1007,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [archived, activity, org, prefix]);
 
   // Debounced persistence for projects (prevents freezing the UI during rapid slider changes)
+  // Nothing is saved before the full list has been loaded from IndexedDB, so
+  // the slim quick-start copy shown first can never replace it.
   useEffect(() => {
-    const writeLS = (key: string, value: unknown) => {
-      try {
-        localStorage.setItem(prefix + key, JSON.stringify(value));
-      } catch { }
-    };
-
+    if (!isProjectListHydrated(prefix)) return;
     const flush = () => {
-      writeLS('projects', projects);
-      saveJSONRecord(prefix + 'projects', projects);
+      void writeProjectList(prefix, projects);
     };
 
     const t = setTimeout(flush, 300);
@@ -1044,14 +1114,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isPrivateRestrictOn: false,
     };
 
-    // Synchronously persist new project to localStorage immediately so a newly opened window/tab sees it on first tick
-    try {
-      const raw = localStorage.getItem(prefix + 'projects');
-      const existing: ProjectItem[] = raw ? JSON.parse(raw) : (projects || []);
-      const nextList = [...existing.filter((p) => p.id !== id), newP];
-      localStorage.setItem(prefix + 'projects', JSON.stringify(nextList));
-      saveJSONRecord(prefix + 'projects', nextList).catch(() => { });
-    } catch { }
+    // Save straight away (quick-start copy at once, full list to IndexedDB) so a
+    // newly opened window/tab sees it on first tick. Built from the full list in
+    // memory, never from the slim localStorage copy.
+    void writeProjectList(prefix, [...(projectsRef.current || projects || []).filter((p) => p.id !== id), newP]);
 
     try {
       const rawDeleted = localStorage.getItem(prefix + 'deleted_projects');
@@ -1160,11 +1226,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProjects(nextList);
 
     // The deleted list keeps these projects from being re-saved by an editor
-    // still open in another tab; restoring takes them off it.
+    // still open in another tab, or read back from an older saved copy;
+    // restoring takes them off it. It is small, so it is written first and on
+    // its own: the full project list often doesn't fit in localStorage, and a
+    // failed write there must not stop the delete from being recorded.
     try {
-      localStorage.setItem(prefix + 'projects', JSON.stringify(nextList));
-      ids.forEach(id => localStorage.removeItem(`sm_project_${id}`));
-
       const rawDeleted = localStorage.getItem(prefix + 'deleted_projects');
       const deletedList: string[] = rawDeleted ? JSON.parse(rawDeleted) : [];
       let changed = false;
@@ -1175,14 +1241,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       });
       if (changed) {
-        localStorage.setItem(prefix + 'deleted_projects', JSON.stringify(deletedList));
+        try {
+          localStorage.setItem(prefix + 'deleted_projects', JSON.stringify(deletedList));
+        } catch (err) {
+          console.warn('Could not record deleted projects in localStorage:', err);
+        }
         saveJSONRecord(prefix + 'deleted_projects', deletedList).catch(() => { });
       }
-
-      saveJSONRecord(prefix + 'projects', nextList).catch(() => { });
     } catch (err) {
-      console.warn('Failed to delete project from storage:', err);
+      console.warn('Failed to read the deleted projects list:', err);
     }
+    void writeProjectList(prefix, nextList);
+    ids.forEach(id => {
+      try {
+        localStorage.removeItem(`sm_project_${id}`);
+      } catch { }
+    });
 
     const now = new Date().toISOString();
     setRecycleBin(prev => [
@@ -1250,10 +1324,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     const nextList = (projects || []).filter(p => p.id !== projectId);
     setProjects(nextList);
+    void writeProjectList(prefix, nextList);
     try {
-      localStorage.setItem(prefix + 'projects', JSON.stringify(nextList));
       localStorage.removeItem(`sm_project_${projectId}`);
-      saveJSONRecord(prefix + 'projects', nextList).catch(() => { });
       localStorage.setItem('sm_projects_updated_time', String(Date.now()));
       window.dispatchEvent(new CustomEvent('sm_projects_updated', { detail: { projectId, archived: true } }));
     } catch { }
@@ -1283,10 +1356,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProjects(nextList);
     const { [projectId]: _done, ...restMeta } = meta;
     writeArchivedProjectMeta(restMeta);
+    void writeProjectList(prefix, nextList);
     try {
       localStorage.setItem(prefix + 'archived', JSON.stringify(nextArchived));
-      localStorage.setItem(prefix + 'projects', JSON.stringify(nextList));
-      saveJSONRecord(prefix + 'projects', nextList).catch(() => { });
       localStorage.setItem('sm_projects_updated_time', String(Date.now()));
       window.dispatchEvent(new CustomEvent('sm_projects_updated', { detail: { projectId, archived: false } }));
     } catch { }
@@ -1546,40 +1618,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const list = prev || [];
       const hasAnywhere = list.some(p => (p.models || []).some(m => m.id === modelId));
       if (!hasAnywhere) {
-        const dummy: ModelItem = {
-          id: modelId,
-          name: 'Untitled',
-          src: '',
-          status: 'draft',
-          mb: 0,
-          updated: now,
-          cfg: getDefaultSceneConfig('', 'Untitled', 0),
-        };
-        const updated = updater(dummy);
-        if (list.length > 0) {
-          return list.map((p, idx) =>
-            idx === 0
-              ? {
-                ...p,
-                updatedAt: now,
-                models: [...(p.models || []).filter((m) => m.id !== modelId), updated],
-              }
-              : p
-          );
-        } else {
-          const newProj: ProjectItem = {
-            id: 'p' + Date.now(),
-            name: updated.name || 'Untitled Project',
-            desc: '',
-            cat: '',
-            created: now,
-            updatedAt: now,
-            tint: 'blue',
-            models: [updated],
-            ownerUsername: currentUser?.username || currentUser?.email?.split('@')[0] || 'user',
-          };
-          return [newProj];
-        }
+        return list;
       }
 
       return list.map(p => {
@@ -1708,6 +1747,61 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     showToast('Model restored from archive');
+  };
+
+  const restoreModels = (modelIds: string[]) => {
+    const idSet = new Set(modelIds);
+    const items = (archived || []).filter((x) => idSet.has(x.id));
+    if (items.length === 0) return;
+
+    const now = new Date().toISOString();
+    setArchived((prev) => (prev || []).filter((x) => !idSet.has(x.id)));
+
+    setProjects((prev) => {
+      let next = [...(prev || [])];
+      for (const item of items) {
+        const pid = item.pid || next[0]?.id || 'p1';
+        const restoredItem: ModelItem = {
+          id: item.id,
+          name: item.name,
+          src: item.src,
+          status: item.status || 'draft',
+          mb: item.mb,
+          updated: now,
+          cfg: item.cfg,
+          publicSlug: item.publicSlug,
+        };
+        if (next.some((p) => p.id === pid)) {
+          next = next.map((p) =>
+            p.id === pid
+              ? { ...p, updatedAt: now, models: [restoredItem, ...(p.models || []).filter((m) => m.id !== item.id)] }
+              : p
+          );
+        } else if (next.length > 0) {
+          next = next.map((p, idx) =>
+            idx === 0
+              ? { ...p, updatedAt: now, models: [restoredItem, ...(p.models || []).filter((m) => m.id !== item.id)] }
+              : p
+          );
+        } else {
+          next = [
+            {
+              id: pid,
+              name: item.pname || 'General',
+              desc: 'Restored project',
+              cat: 'Eyewear',
+              created: now,
+              updatedAt: now,
+              tint: 'blue',
+              models: [restoredItem],
+            },
+          ];
+        }
+      }
+      return next;
+    });
+
+    showToast(items.length === 1 ? 'Model restored from archive' : `${items.length} models unarchived`);
   };
 
   // ---- Recycle bin -------------------------------------------------------
@@ -2286,6 +2380,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     duplicateModel,
     archiveModel,
     restoreModel,
+    restoreModels,
     deleteModelPermanently,
     publishModel,
     publishProject,
@@ -2338,6 +2433,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     duplicateModel,
     archiveModel,
     restoreModel,
+    restoreModels,
     deleteModelPermanently,
     publishModel,
     publishProject,

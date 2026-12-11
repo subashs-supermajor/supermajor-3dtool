@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight, Check } from 'lucide-react';
 import { useStore } from '../../state/store';
 import { EXPORT_FORMATS, ExportFormat, ExportOptions, TextureSize, exportNeedsZip } from '../../services/modelExport';
+import { openTutorials } from '../onboarding/WelcomeTour';
 
 type SubmenuId = 'edit' | 'export' | 'settings' | 'help';
 
@@ -371,6 +372,9 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
       {sub === 'settings' && renderActions(settingsActions)}
       {sub === 'help' && (
         <div className="emm-sub" role="menu" style={{ top: subTop }}>
+          <button type="button" role="menuitem" className="emm-row" onClick={runAndClose(openTutorials)}>
+            <span>Tutorials</span>
+          </button>
           <div className="emm-label">Keyboard shortcuts</div>
           {SHORTCUTS.map(([what, keys]) => (
             <div key={what} className="emm-row emm-static">

@@ -55,7 +55,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className={`side ${collapsed ? 'collapsed' : ''}`}>
       <div className="side-h">
         <Link to={getDashboardPath()} style={{ display: 'block', marginBottom: '12px', textDecoration: 'none' }}>
-          <span className="brand-name">Super Major</span>
+          <img src="/Super Major Black.webp" alt="Super Major" style={{ height: '22px', width: 'auto', display: 'block' }} />
         </Link>
         <h2 title={userDisplayName} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {userDisplayName}
