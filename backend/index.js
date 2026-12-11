@@ -305,14 +305,18 @@ if (existsSync(DIST_DIR)) {
   });
 }
 
-const server = app.listen(PORT, () => {
-  console.log(`[publish-api] listening on http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  const server = app.listen(PORT, () => {
+    console.log(`[publish-api] listening on http://localhost:${PORT}`);
+  });
 
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`[publish-api] Port ${PORT} is already in use. Stop the existing process on port ${PORT} or set a different PORT in backend/.env.`);
-    process.exit(1);
-  }
-  throw err;
-});
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[publish-api] Port ${PORT} is already in use. Stop the existing process on port ${PORT} or set a different PORT in backend/.env.`);
+      process.exit(1);
+    }
+    throw err;
+  });
+}
+
+export default app;
