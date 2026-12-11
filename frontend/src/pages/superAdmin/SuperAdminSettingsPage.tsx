@@ -813,7 +813,7 @@ export const SuperAdminSettingsPage: React.FC = () => {
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--ink-2)', marginTop: '6px' }}>
                   Used only for the connection test in this tab and never saved. Publishing uses the server's credentials
-                  (<code>server/.env</code>).
+                  (<code>backend/.env</code>).
                 </div>
               </div>
             </div>

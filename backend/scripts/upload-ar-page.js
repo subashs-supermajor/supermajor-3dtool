@@ -1,4 +1,4 @@
-// Uploads the Android AR page (public/ar.html) to the root of the publish
+// Uploads the Android AR page (frontend/public/ar.html) to the root of the publish
 // bucket, next to the published model files, on its https address:
 //
 //   npm run s3:ar-page            (dry run)
@@ -6,7 +6,7 @@
 //
 // Chrome on Android only runs AR inside a page (WebXR) on https, and the site
 // itself is plain http, so phones open AR on this page (see buildArPageUrl in
-// src/services/ar/sceneViewer.ts). Re-run it whenever public/ar.html changes.
+// src/services/ar/sceneViewer.ts). Re-run it whenever frontend/public/ar.html changes.
 import '../env.js';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -16,7 +16,7 @@ import { s3, BUCKET, PUBLIC_BASE_URL } from '../s3.js';
 
 const KEY = 'ar.html';
 const apply = process.argv.includes('--apply');
-const file = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'ar.html');
+const file = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'frontend', 'public', 'ar.html');
 const body = await readFile(file);
 
 console.log(`Bucket: ${BUCKET}`);
@@ -28,7 +28,7 @@ if (!apply) {
   process.exit(0);
 }
 if (!s3) {
-  console.error('No AWS credentials found (server/.env or root .env).');
+  console.error('No AWS credentials found (backend/.env or frontend/.env).');
   process.exit(1);
 }
 

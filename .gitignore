@@ -7,9 +7,9 @@ dist-ssr
 .env
 .env.*
 !.env.example
-server/.env
-server/.env.*
-!server/.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
 
 # Editor / OS
 .DS_Store

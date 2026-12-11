@@ -2,17 +2,17 @@
 
 Express service that owns the AWS credentials so the browser never does. It
 uploads published projects to S3 and serves them back to `PublishedModelPage`.
-When a `dist/` build is present it **also serves the frontend**, so the whole app
+When a `frontend/dist/` build is present it **also serves the frontend**, so the whole app
 is a single deployment with no CORS and no separate frontend host.
 
 ## Configure
 
 ```bash
-cp server/.env.example server/.env
-# edit server/.env — real AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / S3_BUCKET / S3_PUBLIC_BASE_URL
+cp backend/.env.example backend/.env
+# edit backend/.env — real AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / S3_BUCKET / S3_PUBLIC_BASE_URL
 ```
 
-`server/.env` is loaded no matter which directory you start the process from.
+`backend/.env` is loaded no matter which directory you start the process from.
 The IAM user needs `s3:PutObject`, `s3:GetObject`, `s3:ListBucket` on the bucket
 (the SuperAdmin → Cloud S3 page prints a ready policy).
 
@@ -32,8 +32,8 @@ Vite proxies `/api` → `:4000`. Leave `VITE_PUBLISH_API_URL=/api`.
 ### Single deployment (recommended for prod)
 
 ```bash
-npm run build            # produces dist/
-npm start                # this service serves dist/ AND /api on :PORT (4000)
+npm run build            # produces frontend/dist/
+npm start                # this service serves frontend/dist/ AND /api on :PORT (4000)
 ```
 `/api/*` is handled here; every other path returns `index.html`. Same origin, so
 `VITE_PUBLISH_API_URL` stays `/api` — no rebuild needed per environment.

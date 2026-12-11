@@ -171,6 +171,35 @@ export const StudioWorkspacePage: React.FC = () => {
   const MAX_LEFT_WIDTH = 400;
   const MIN_RIGHT_WIDTH = 240;
   const MAX_RIGHT_WIDTH = 440;
+  // The panels never take more than this share of the window, so they shrink
+  // with it on smaller screens and the 3D view keeps most of the space. A width
+  // set by dragging is kept and comes back when the window is large enough.
+  // Tablets (768–1023px): the left panel slides over the 3D view as a drawer
+  // and the docked right panel may take a larger share of the narrower window.
+  const TABLET_QUERY = '(max-width: 1023px)';
+  const [isTabletLayout, setIsTabletLayout] = useState(
+    () => typeof window !== 'undefined' && !!window.matchMedia?.(TABLET_QUERY).matches
+  );
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia?.(TABLET_QUERY);
+    if (!mq) return;
+    const onChange = () => {
+      setIsTabletLayout(mq.matches);
+      if (!mq.matches) setLeftDrawerOpen(false);
+    };
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  // On tablets the workspace sidebar starts compact (icons only) so the
+  // content keeps the room; the desktop open/closed preference is untouched.
+  const [tabletSidebarOpen, setTabletSidebarOpen] = useState(false);
+  const shellSidebarOpen = isTabletLayout ? tabletSidebarOpen : sidebarOpen;
+  const LEFT_MAX_VW = 22;
+  const RIGHT_MAX_VW = isTabletLayout ? 36 : 28;
+  const leftPanelWrapRef = useRef<HTMLDivElement>(null);
+  const rightPanelWrapRef = useRef<HTMLDivElement>(null);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(() => {
     try {
       return localStorage.getItem('sm_editor_right_collapsed') === 'true';
@@ -205,20 +234,25 @@ export const StudioWorkspacePage: React.FC = () => {
     } catch {}
   }, [rightPanelCollapsed, leftPanelWidth, rightPanelWidth]);
 
-  const startPanelResize = (side: 'left' | 'right', e: React.MouseEvent) => {
+  const startPanelResize = (side: 'left' | 'right', e: React.PointerEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startWidth = side === 'left' ? leftPanelWidth : rightPanelWidth;
+    // Start from the width actually shown, which the window may be capping.
+    const wrap = (side === 'left' ? leftPanelWrapRef : rightPanelWrapRef).current;
+    const startWidth = wrap?.offsetWidth || (side === 'left' ? leftPanelWidth : rightPanelWidth);
     setResizingSide(side);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
-    const onMove = (moveEvent: MouseEvent) => {
+    const onMove = (moveEvent: PointerEvent) => {
       const dx = moveEvent.clientX - startX;
       if (side === 'left') {
-        setLeftPanelWidth(Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, startWidth + dx)));
+        // Capped to what the window allows, so dragging back has no dead zone.
+        const cap = Math.min(MAX_LEFT_WIDTH, Math.max(MIN_LEFT_WIDTH, (window.innerWidth * LEFT_MAX_VW) / 100));
+        setLeftPanelWidth(Math.round(Math.min(cap, Math.max(MIN_LEFT_WIDTH, startWidth + dx))));
       } else {
-        setRightPanelWidth(Math.min(MAX_RIGHT_WIDTH, Math.max(MIN_RIGHT_WIDTH, startWidth - dx)));
+        const cap = Math.min(MAX_RIGHT_WIDTH, Math.max(MIN_RIGHT_WIDTH, (window.innerWidth * RIGHT_MAX_VW) / 100));
+        setRightPanelWidth(Math.round(Math.min(cap, Math.max(MIN_RIGHT_WIDTH, startWidth - dx))));
       }
     };
 
@@ -226,12 +260,14 @@ export const StudioWorkspacePage: React.FC = () => {
       setResizingSide(null);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   useEffect(() => {
@@ -286,6 +322,10 @@ export const StudioWorkspacePage: React.FC = () => {
   }, [searchParams]);
 
   const toggleSidebar = () => {
+    if (isTabletLayout) {
+      setTabletSidebarOpen((v) => !v);
+      return;
+    }
     setSidebarOpen((prev) => {
       const next = !prev;
       try {
@@ -1506,17 +1546,17 @@ export const StudioWorkspacePage: React.FC = () => {
         {appMode === 'shell' && (
           <div className="shell">
             {role === 'ADMIN' || role === 'SUPER_ADMIN' ? (
-              <AppSidebar collapsed={!sidebarOpen} onToggle={toggleSidebar} />
+              <AppSidebar collapsed={!shellSidebarOpen} onToggle={toggleSidebar} />
             ) : (
               <>
-                <Rail currentOrg={org.name} onSelectOrg={(name) => setOrg((prev) => ({ ...prev, name }))} collapsed={!sidebarOpen} />
+                <Rail currentOrg={org.name} onSelectOrg={(name) => setOrg((prev) => ({ ...prev, name }))} collapsed={!shellSidebarOpen} />
 
                 <Sidebar
                   currentView={currentView}
                   selectedProjectId={selectedProjectId}
                   onNavigate={handleNavigate}
                   onOpenNewProject={handleCreateNewProject}
-                  collapsed={!sidebarOpen}
+                  collapsed={!shellSidebarOpen}
                   onToggle={toggleSidebar}
                 />
               </>
@@ -1536,7 +1576,7 @@ export const StudioWorkspacePage: React.FC = () => {
                   }
                 }}
                 onOpenNewProject={handleCreateNewProject}
-                sidebarOpen={sidebarOpen}
+                sidebarOpen={shellSidebarOpen}
                 onToggleSidebar={toggleSidebar}
               />
 
@@ -1690,12 +1730,35 @@ export const StudioWorkspacePage: React.FC = () => {
               onUpdateConfig={handleUpdateActiveConfig}
             />
 
-            <div className="edmain">
+            <div className={`edmain${isTabletLayout ? ' edmain--tablet' : ''}`}>
+              {isTabletLayout && (
+                <>
+                  <button
+                    type="button"
+                    className={`ed-drawer-toggle${leftDrawerOpen ? ' is-open' : ''}`}
+                    aria-label={leftDrawerOpen ? 'Hide scene layers' : 'Show scene layers'}
+                    aria-expanded={leftDrawerOpen}
+                    title={leftDrawerOpen ? 'Hide layers' : 'Layers'}
+                    onClick={() => setLeftDrawerOpen((v) => !v)}
+                  >
+                    <Layers size={16} />
+                  </button>
+                  {leftDrawerOpen && (
+                    <div className="ed-drawer-backdrop" aria-hidden="true" onClick={() => setLeftDrawerOpen(false)} />
+                  )}
+                </>
+              )}
               <div
-                className={`ed-panel-wrap ${resizingSide === 'left' ? 'is-resizing' : ''}`}
+                ref={leftPanelWrapRef}
+                className={`ed-panel-wrap${resizingSide === 'left' ? ' is-resizing' : ''}${isTabletLayout ? ` ed-panel-wrap--drawer${leftDrawerOpen ? ' is-open' : ''}` : ''}`}
+                aria-hidden={isTabletLayout && !leftDrawerOpen ? true : undefined}
                 style={{
-                  width: leftPanelWidth,
-                  flexBasis: leftPanelWidth,
+                  ...(isTabletLayout
+                    ? {}
+                    : {
+                        width: `clamp(${MIN_LEFT_WIDTH}px, ${leftPanelWidth}px, ${LEFT_MAX_VW}vw)`,
+                        flexBasis: `clamp(${MIN_LEFT_WIDTH}px, ${leftPanelWidth}px, ${LEFT_MAX_VW}vw)`,
+                      }),
                   ...(isPreviewMode ? { opacity: 0.65, userSelect: 'none' } : {}),
                 }}
               >
@@ -1794,14 +1857,16 @@ export const StudioWorkspacePage: React.FC = () => {
                 )}
               </div>
 
-              <div
-                className={`ed-resizer ${resizingSide === 'left' ? 'is-active' : ''}`}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize left sidebar"
-                title="Drag to resize left sidebar"
-                onMouseDown={(e) => startPanelResize('left', e)}
-              />
+              {!isTabletLayout && (
+                <div
+                  className={`ed-resizer ${resizingSide === 'left' ? 'is-active' : ''}`}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize left sidebar"
+                  title="Drag to resize left sidebar"
+                  onPointerDown={(e) => startPanelResize('left', e)}
+                />
+              )}
 
               <div style={{ flex: 1, minWidth: 0, position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                 {/* Live 3D Version Preview Top Banner */}
@@ -2020,22 +2085,23 @@ export const StudioWorkspacePage: React.FC = () => {
                 )}
               </div>
 
-              {!rightPanelCollapsed && (
+              {!rightPanelCollapsed && !isTabletLayout && (
                 <div
                   className={`ed-resizer ${resizingSide === 'right' ? 'is-active' : ''}`}
                   role="separator"
                   aria-orientation="vertical"
                   aria-label="Resize right sidebar"
                   title="Drag to resize right sidebar"
-                  onMouseDown={(e) => startPanelResize('right', e)}
+                  onPointerDown={(e) => startPanelResize('right', e)}
                 />
               )}
 
               <div
+                ref={rightPanelWrapRef}
                 className={`ed-panel-wrap ${rightPanelCollapsed ? 'is-collapsed' : ''} ${resizingSide === 'right' ? 'is-resizing' : ''}`}
                 style={{
-                  width: rightPanelCollapsed ? 44 : rightPanelWidth,
-                  flexBasis: rightPanelCollapsed ? 44 : rightPanelWidth,
+                  width: rightPanelCollapsed ? 44 : `clamp(${MIN_RIGHT_WIDTH}px, ${rightPanelWidth}px, ${RIGHT_MAX_VW}vw)`,
+                  flexBasis: rightPanelCollapsed ? 44 : `clamp(${MIN_RIGHT_WIDTH}px, ${rightPanelWidth}px, ${RIGHT_MAX_VW}vw)`,
                 }}
               >
                 {rightPanelCollapsed ? (

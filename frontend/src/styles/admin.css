@@ -575,6 +575,14 @@ table.data-table tr:hover td {
 .settings-tabs::-webkit-scrollbar {
   display: none;
 }
+/* Tablets: tabs wrap onto a second line rather than hiding off the edge. */
+@media (max-width: 1023px) {
+  .settings-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+}
 .settings-tab-btn {
   display: inline-flex;
   align-items: center;

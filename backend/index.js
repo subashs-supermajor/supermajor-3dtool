@@ -1,4 +1,4 @@
-import './env.js'; // loads server/.env — keep first
+import './env.js'; // loads backend/.env — keep first
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ import {
 } from './dynamo.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DIST_DIR = join(__dirname, '..', 'dist');
+const DIST_DIR = join(__dirname, '..', 'frontend', 'dist');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -52,7 +52,7 @@ const requireS3 = (res) => {
     res.status(503).json({
       code: 'NOT_CONFIGURED',
       error:
-        'Publish backend has no AWS credentials. Copy server/.env.example to server/.env and fill AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / S3_BUCKET.',
+        'Publish backend has no AWS credentials. Copy backend/.env.example to backend/.env and fill AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / S3_BUCKET.',
     });
     return true;
   }
@@ -293,7 +293,7 @@ app.get('/api/published/:id', async (req, res) => {
 });
 
 // --- Serve the built frontend (single-deployment mode) ------------------
-// When `dist/` exists (i.e. `npm run build` was run), this one service hosts
+// When `frontend/dist/` exists (i.e. `npm run build` was run), this one service hosts
 // both the app and /api — no separate frontend host, no CORS, and
 // VITE_PUBLISH_API_URL can stay "/api" (same origin). In `npm run dev:all`
 // there is no dist/ and Vite serves the app instead.
@@ -310,7 +310,7 @@ app.listen(PORT, () => {
   // console.log(
   //   s3Config.configured
   //     ? `[publish-api] S3 bucket "${s3Config.bucket}" (${s3Config.region})`
-  //     : `[publish-api] ⚠️  no AWS credentials — set server/.env before publishing`
+  //     : `[publish-api] ⚠️  no AWS credentials — set backend/.env before publishing`
   // );
   // console.log(
   //   existsSync(DIST_DIR)

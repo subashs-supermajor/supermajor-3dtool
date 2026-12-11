@@ -7,7 +7,7 @@
  * PublishedModelPage reads that project.json back as the sole source of truth.
  *
  * Two upload paths, tried in this order:
- *   1. the secure backend (server/index.js) — AWS creds stay server-side;
+ *   1. the secure backend (backend/index.js) — AWS creds stay server-side;
  *   2. direct browser → S3 — only when no backend is reachable AND AWS keys are
  *      configured (SuperAdmin → Cloud S3). Less ideal, but keeps publishing
  *      working on a static/frontend-only deployment.

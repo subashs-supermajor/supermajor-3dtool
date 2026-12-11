@@ -496,6 +496,32 @@ input::placeholder {
   overflow-y: auto;
   padding: 22px 20px 40px;
 }
+/* Tablets: a tighter header, icon-only secondary buttons, a shorter search. */
+@media (max-width: 1023px) {
+  .chead {
+    gap: 8px;
+    padding: 0 14px;
+  }
+  .chead .search {
+    max-width: 220px;
+    min-width: 110px;
+  }
+  .chead .btn-sec > span {
+    display: none;
+  }
+  .chead .btn-sec {
+    padding-left: 9px;
+    padding-right: 9px;
+  }
+  .chead .crumb {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .cbody {
+    padding: 18px 14px 32px;
+  }
+}
 .crumb {
   display: flex;
   align-items: center;
@@ -1582,6 +1608,71 @@ input::placeholder {
   flex: 1;
   display: flex;
   min-height: 0;
+}
+
+/* ── Tablet editor (768–1023px): left panel as a drawer over the 3D view ── */
+.edmain--tablet {
+  position: relative;
+  --ed-drawer-w: min(300px, 78vw);
+}
+.edmain--tablet .ed-panel-wrap--drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 62;
+  width: var(--ed-drawer-w);
+  height: 100%;
+  transform: translateX(-102%);
+  visibility: hidden;
+  box-shadow: none;
+  transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 0.24s, box-shadow 0.24s ease;
+}
+.edmain--tablet .ed-panel-wrap--drawer.is-open {
+  transform: translateX(0);
+  visibility: visible;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s, box-shadow 0.24s ease;
+}
+.edmain--tablet .ed-panel-wrap--drawer .lpanel {
+  width: 100%;
+  flex: 1 1 auto;
+}
+.ed-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 61;
+  background: rgba(20, 20, 18, 0.18);
+  animation: ed-fade-in 0.2s ease;
+}
+@keyframes ed-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ed-drawer-toggle {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  z-index: 63;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-2);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  cursor: pointer;
+  transition: left 0.24s cubic-bezier(0.4, 0, 0.2, 1), background var(--fast), color var(--fast);
+}
+.ed-drawer-toggle:hover {
+  background: var(--sunken);
+  color: var(--ink);
+}
+.ed-drawer-toggle.is-open {
+  left: calc(var(--ed-drawer-w) + 10px);
+  color: var(--accent, #C05621);
 }
 
 .lpanel {
@@ -2840,14 +2931,32 @@ model-viewer#pmv {
 
 /* ═════ FLYOUT ═════ */
 .flyout {
+  /* Width scales with the window between a floor and a ceiling, and never
+     exceeds the window itself; height is capped to the window and scrolls. */
+  --fy-w: clamp(240px, 19vw, 300px);
   position: fixed;
   z-index: 210;
-  width: 252px;
+  width: min(var(--fy-w), calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   box-shadow: 0 8px 34px rgba(0, 0, 0, .15);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* Narrow windows: a sheet along the bottom edge, full width. */
+.flyout.flyout--sheet {
+  left: 8px;
+  right: 8px;
+  bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  top: auto;
+  width: auto;
+  max-height: min(78vh, calc(100dvh - 16px));
+  border-radius: var(--r-lg, 14px);
 }
 .fy-tabs {
   display: flex;
@@ -2902,7 +3011,7 @@ model-viewer#pmv {
 
 /* ═════ ENVIRONMENT LIBRARY (sphere previews + category dropdown) ═════ */
 .flyout.flyout-env {
-  width: 300px;
+  --fy-w: clamp(268px, 23vw, 380px);
 }
 .env-lib {
   display: flex;
@@ -3067,9 +3176,12 @@ model-viewer#pmv {
 }
 .envsphere-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  /* As many columns as fit: 3 in a narrow flyout, 4 in a wide one. */
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
   gap: 14px 8px;
-  max-height: 410px;
+  /* Shrinks on short windows so the flyout's search and categories stay visible. */
+  max-height: min(410px, calc(100dvh - 190px));
+  min-height: 150px;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 2px 2px 4px;
@@ -3097,9 +3209,10 @@ model-viewer#pmv {
 }
 .envsphere .ball-wrap {
   position: relative;
-  /* Fixed size, independent of column count/width. */
-  width: 72px;
-  height: 72px;
+  /* Scales with its column, between 56px and 88px. */
+  width: clamp(56px, 100%, 88px);
+  aspect-ratio: 1;
+  height: auto;
   flex-shrink: 0;
 }
 .envsphere .ball {
@@ -3211,8 +3324,7 @@ model-viewer#pmv {
 
 /* ═════ BACKGROUND PICKER (solid / gradient swatches + custom color) ═════ */
 .flyout.flyout-bg {
-  width: 296px;
-  overflow: visible;
+  --fy-w: clamp(264px, 22vw, 360px);
 }
 .bg-fy-b {
   display: flex;
@@ -3827,14 +3939,7 @@ model-viewer#pmv {
   .g4 {
     grid-template-columns: repeat(3, 1fr);
   }
-  .lpanel {
-    flex: 0 0 204px;
-    width: 204px;
-  }
-  .rpanel {
-    flex: 0 0 260px;
-    width: 260px;
-  }
+  /* The editor panels fill their wrappers, whose width the editor sets. */
 }
 
 .rotate {
@@ -3859,7 +3964,8 @@ model-viewer#pmv {
   max-width: 320px;
   line-height: 1.6;
 }
-@media (max-width: 1023px) {
+/* The studio works from tablet width (768px) up; phones see this notice. */
+@media (max-width: 767px) {
   .rotate {
     display: grid;
   }

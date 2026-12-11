@@ -34,7 +34,7 @@ export default defineConfig(({ mode }) => {
       open: false,
       ...(mobile ? { host: true } : {}),
       proxy: {
-        // Publish backend (server/index.js). Keeps AWS credentials off the client.
+        // Publish backend (backend/index.js). Keeps AWS credentials off the client.
         '/api': {
           target: PUBLISH_API,
           changeOrigin: true,

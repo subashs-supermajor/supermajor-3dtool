@@ -33,7 +33,7 @@ export const getAwsConfig = (): AwsConfig => {
 
   // NOTE: never hardcode credentials here — anything in frontend code (including
   // VITE_* env vars) ships to the browser. Publishing goes through the secure
-  // backend (server/); these values only feed the SuperAdmin diagnostics panel.
+  // backend (backend/); these values only feed the SuperAdmin diagnostics panel.
   let accessKeyId = (sessionCredentials?.accessKeyId || metaEnv.VITE_AWS_ACCESS_KEY_ID || '').trim();
   let secretAccessKey = (sessionCredentials?.secretAccessKey || metaEnv.VITE_AWS_SECRET_ACCESS_KEY || '').trim();
 

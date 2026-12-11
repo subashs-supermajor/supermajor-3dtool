@@ -6,7 +6,7 @@
 //
 // Existing CORS rules on the bucket are kept; only the rule with ID
 // "supermajor-app" is created or replaced. Needs s3:GetBucketCORS and
-// s3:PutBucketCORS for the credentials in server/.env (or the root .env).
+// s3:PutBucketCORS for the credentials in backend/.env (or frontend/.env).
 import '../env.js';
 import { GetBucketCorsCommand, PutBucketCorsCommand } from '@aws-sdk/client-s3';
 import { s3, BUCKET } from '../s3.js';
@@ -22,7 +22,7 @@ if (origins.length === 0 || origins.some((o) => !/^https?:\/\/[^/]+$/.test(o))) 
   process.exit(1);
 }
 if (!s3) {
-  console.error('No AWS credentials found (server/.env or root .env).');
+  console.error('No AWS credentials found (backend/.env or frontend/.env).');
   process.exit(1);
 }
 

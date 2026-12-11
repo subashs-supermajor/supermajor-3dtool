@@ -1,11 +1,11 @@
-// Load server/.env and root .env regardless of the process working directory.
+// Load backend/.env, then frontend/.env (VITE_ fallbacks), regardless of the process working directory.
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 
-const serverDir = dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: join(serverDir, '.env') });
-dotenv.config({ path: join(serverDir, '..', '.env') });
+const backendDir = dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: join(backendDir, '.env') });
+dotenv.config({ path: join(backendDir, '..', 'frontend', '.env') });
 
 // Populate standard AWS env vars from VITE_ prefixes if not set
 if (!process.env.AWS_ACCESS_KEY_ID && process.env.VITE_AWS_ACCESS_KEY_ID) {

@@ -47,7 +47,7 @@ try-on is being built separately; the plan for combining the two into one site
 | 3D | [`@google/model-viewer`](https://modelviewer.dev/) 4 (three.js under the hood) |
 | AR | WebXR (Android Chrome over HTTPS), Google Scene Viewer (Android), Apple AR Quick Look (iPhone/iPad) |
 | 3D processing | `@gltf-transform/*` + `meshoptimizer` (AR-sized copies), three.js exporters (GLB / glTF / USDZ / OBJ / STL) |
-| Backend | Node.js + Express (`server/`) |
+| Backend | Node.js + Express (`backend/`) |
 | Cloud | AWS S3 (published files), DynamoDB (workspace settings) |
 | Icons | `lucide-react` |
 
@@ -57,39 +57,45 @@ try-on is being built separately; the plan for combining the two into one site
 
 ```
 .
-├── index.html                 Vite entry (loads model-viewer from a CDN, bundled copy as fallback)
-├── vite.config.ts             Dev server, /api proxy, "mobile" mode with HTTPS for phone testing
-├── public/                    Static files (sample models, auth background)
-├── server/                    Express backend (publish API, settings API, serves dist/ in production)
+├── package.json               npm workspaces root: runs frontend + backend together
+├── frontend/                  React + Vite app (everything the browser runs)
+│   ├── package.json           Frontend dependencies and scripts
+│   ├── index.html             Vite entry (loads model-viewer from a CDN, bundled copy as fallback)
+│   ├── vite.config.ts         Dev server, /api proxy, "mobile" mode with HTTPS for phone testing
+│   ├── tsconfig.json
+│   ├── .env / .env.example    Frontend settings (VITE_*, bundled into the browser)
+│   ├── public/                Static files (sample models, auth background, ar.html)
+│   └── src/
+│       ├── App.tsx            All routes
+│       ├── main.tsx           Boot, model-viewer loading, stale-deploy reload
+│       ├── pages/
+│       │   ├── studio/        The editor / workspace (StudioWorkspacePage)
+│       │   ├── common/        Published product page, AR product experience, profile, settings
+│       │   ├── auth/          Sign in, sign up, verify email, MFA, password reset
+│       │   ├── admin/, superAdmin/, user/
+│       ├── components/
+│       │   ├── editor/        Editor UI: header, main menu, 3D stage, left panel, right-panel inspectors
+│       │   ├── ar/            AR placement, room-fit check, measurement overlays
+│       │   ├── common/, layout/, shell/, auth/, modals/, preview/, views/, icons/
+│       ├── services/
+│       │   ├── publishService.ts  Publishing (local-first, then S3), reading published projects
+│       │   ├── modelExport.ts     Export to GLB / glTF / USDZ / OBJ / STL
+│       │   ├── ar/            AR capability detection, Scene Viewer hand-off, AR copies, fit check
+│       │   ├── api/, db/      Users, roles, sessions, audit (currently a browser-side store — see limitations)
+│       │   ├── aws/           S3 / DynamoDB helpers and settings
+│       │   └── animation/     Turntable and video export
+│       ├── state/store.tsx    App state: projects, models, archive, environments, defaults
+│       ├── utils/             Materials, variants, snapshots, scene defaults, hotspots, etc.
+│       ├── styles/            global.css, published-product.css, auth.css, ar-experience.css
+│       └── types/
+├── backend/                   Express API (publish API, settings API, serves frontend/dist in production)
+│   ├── package.json           Backend dependencies and scripts
 │   ├── index.js               Routes
 │   ├── s3.js, dynamo.js       AWS clients
-│   ├── env.js                 Loads server/.env and ./.env
-│   └── scripts/               One-off maintenance scripts (S3 CORS, owner backfill)
-├── src/
-│   ├── App.tsx                All routes
-│   ├── main.tsx               Boot, model-viewer loading, stale-deploy reload
-│   ├── pages/
-│   │   ├── studio/            The editor / workspace (StudioWorkspacePage)
-│   │   ├── common/            Published product page, AR product experience, profile, settings
-│   │   ├── auth/              Sign in, sign up, verify email, MFA, password reset
-│   │   ├── admin/, superAdmin/, user/
-│   ├── components/
-│   │   ├── editor/            Editor UI: header, main menu, 3D stage, left panel, right-panel inspectors
-│   │   ├── ar/                AR placement, room-fit check, measurement overlays
-│   │   ├── common/, layout/, shell/, auth/, modals/, preview/, views/, icons/
-│   ├── services/
-│   │   ├── publishService.ts  Publishing (local-first, then S3), reading published projects
-│   │   ├── modelExport.ts     Export to GLB / glTF / USDZ / OBJ / STL
-│   │   ├── ar/                AR capability detection, Scene Viewer hand-off, AR copies, fit check
-│   │   ├── api/, db/          Users, roles, sessions, audit (currently a browser-side store — see limitations)
-│   │   ├── aws/               S3 / DynamoDB helpers and settings
-│   │   └── animation/         Turntable and video export
-│   ├── state/store.tsx        App state: projects, models, archive, environments, defaults
-│   ├── utils/                 Materials, variants, snapshots, scene defaults, hotspots, etc.
-│   ├── styles/                global.css, published-product.css, auth.css, ar-experience.css
-│   └── types/
-└── docs/
-    └── INTEGRATION_PLAN.md    Plan for merging with the virtual try-on
+│   ├── env.js                 Loads backend/.env, then frontend/.env as fallback
+│   ├── data/                  Local file fallback for workspace settings
+│   └── scripts/               One-off maintenance scripts (S3 CORS, owner backfill, AR page upload)
+└── docs/                      Integration plan, project flow, presentation
 ```
 
 ---
@@ -111,7 +117,7 @@ try-on is being built separately; the plan for combining the two into one site
 After sign-in, Super Admins land on `/super-admin/dashboard`, Admins on
 `/admin/dashboard`, and everyone else in the editor on a new project.
 
-### The editor (`src/pages/studio`, `src/components/editor`)
+### The editor (`frontend/src/pages/studio`, `frontend/src/components/editor`)
 
 - **Import** a `.glb` / `.gltf` (drag and drop or the main menu). New models
   start with the default look: the *Studio* photographed HDR environment, a soft
@@ -131,7 +137,7 @@ After sign-in, Super Admins land on `/super-admin/dashboard`, Admins on
 - **Autosave** (on by default) records automatic versions; edits are always kept
   in the browser. With autosave on, leaving the editor saves without asking.
 
-### The published product page (`src/pages/common/PublishedModelPage.tsx`)
+### The published product page (`frontend/src/pages/common/PublishedModelPage.tsx`)
 
 - Product layout: title, dimensions, 3D model on a white studio backdrop, colour
   swatches, **View in your room**. Desktop puts the model left and details right.
@@ -160,18 +166,18 @@ After sign-in, Super Admins land on `/super-admin/dashboard`, Admins on
 
 ## Backend
 
-`server/index.js` — Express. It holds the AWS credentials so the browser does
-not have to, and in production it also serves the built frontend from `dist/`
+`backend/index.js` — Express. It holds the AWS credentials so the browser does
+not have to, and in production it also serves the built frontend from `frontend/dist/`
 (one deployment, same origin, no CORS).
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Readiness: `{ configured }` |
-| GET / POST | `/api/workspace-settings` | Workspace settings (DynamoDB, file fallback in `server/data/`) |
+| GET / POST | `/api/workspace-settings` | Workspace settings (DynamoDB, file fallback in `backend/data/`) |
 | POST | `/api/publish/:projectId/asset` | Upload one file (multipart `file` + `hash`); skipped when unchanged |
 | POST | `/api/publish/:projectId` | Write the project's `project.json` and update the index |
 | GET | `/api/published/:id` | Return a published `project.json` (by project id, model id or `username/slug`) |
-| `*` | everything else | `dist/index.html` (single-page app) |
+| `*` | everything else | `frontend/dist/index.html` (single-page app) |
 
 **Static hosting without the server.** The app also runs from a plain S3 static
 website. Publishing then uploads straight from the browser to the S3 bucket, and
@@ -236,8 +242,8 @@ Requirements: Node.js 18+.
 
 ```bash
 npm install
-cp .env.example .env                    # frontend settings (no secrets)
-cp server/.env.example server/.env      # server settings: real AWS keys go here only
+cp frontend/.env.example frontend/.env  # frontend settings (no secrets)
+cp backend/.env.example backend/.env    # backend settings: real AWS keys go here only
 npm run dev:all                         # Vite on :3000 + API on :4000 (Vite proxies /api)
 ```
 
@@ -245,11 +251,12 @@ Other scripts:
 
 | Command | What it does |
 |---|---|
-| `npm run dev` | Frontend only |
+| `npm run dev` | Frontend + backend together |
+| `npm run dev:web` | Frontend only |
 | `npm run dev:mobile` | Frontend over HTTPS on your LAN, for testing AR on a phone |
 | `npm run server` | Backend only |
-| `npm run build` | Type-check and build to `dist/` |
-| `npm start` | Serve `dist/` and the API from one Node process |
+| `npm run build` | Type-check and build to `frontend/dist/` |
+| `npm start` | Serve `frontend/dist/` and the API from one Node process |
 | `npm run test:ar` | Unit tests (AR fit check, browser support) |
 
 ---
@@ -261,7 +268,7 @@ Other scripts:
 environment variables below. Put it behind HTTPS (required for WebXR AR and for
 camera access).
 
-**Option B — static S3 website.** Upload `dist/` to the website bucket:
+**Option B — static S3 website.** Upload `frontend/dist/` to the website bucket:
 upload `assets/` first, then `index.html` with `Cache-Control: no-cache`, and keep
 old `assets/` files for a while so open tabs don't break. Note that S3 website
 endpoints are HTTP only; add CloudFront for HTTPS.
@@ -270,14 +277,14 @@ endpoints are HTTP only; add CloudFront for HTTPS.
 
 ## Configuration
 
-**Frontend (`.env`, bundled into the browser — never put secrets here):**
+**Frontend (`frontend/.env`, bundled into the browser — never put secrets here):**
 `VITE_PUBLISH_API_URL`, `VITE_S3_PUBLIC_BASE_URL`, `VITE_AWS_REGION`,
 `VITE_AWS_S3_BUCKET`, `VITE_AWS_DYNAMODB_*`, `VITE_AWS_CLOUDFRONT_DOMAIN`,
-`VITE_AWS_MAX_UPLOAD_MB`, `VITE_GOOGLE_CLIENT_ID`. See [.env.example](.env.example).
+`VITE_AWS_MAX_UPLOAD_MB`, `VITE_GOOGLE_CLIENT_ID`. See [frontend/.env.example](frontend/.env.example).
 
-**Server (`server/.env`):** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+**Backend (`backend/.env`):** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 `AWS_REGION`, `S3_BUCKET`, `S3_PUBLIC_BASE_URL`, `DYNAMODB_SETTINGS_TABLE`,
-`PORT`. See [server/.env.example](server/.env.example).
+`PORT`. See [backend/.env.example](backend/.env.example).
 
 The S3 bucket needs public read on published files and a CORS rule allowing the
 site's origin (`npm run s3:cors`).
@@ -299,7 +306,7 @@ These matter for the integration and for production:
 
 1. **Accounts and projects live in the browser.** Sign-in, users, roles,
    sessions, audit logs and the project list are stored in `localStorage` /
-   IndexedDB (`src/services/db`, `src/services/api`). They are not shared between
+   IndexedDB (`frontend/src/services/db`, `frontend/src/services/api`). They are not shared between
    devices or people. Only published projects (S3) and workspace settings
    (DynamoDB) are server-side. A real backend for accounts and projects is the
    first step of the integration plan.

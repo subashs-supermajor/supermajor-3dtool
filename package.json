@@ -2,64 +2,30 @@
   "name": "super-major-3d",
   "private": true,
   "version": "1.0.0",
-  "type": "module",
-  "browserslist": [
-    "chrome >= 87",
-    "edge >= 88",
-    "firefox >= 78",
-    "safari >= 14",
-    "ios_saf >= 14",
-    "and_chr >= 87"
+  "workspaces": [
+    "frontend",
+    "backend"
   ],
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"npm:server\" \"npm:dev:web\"",
-    "dev:web": "vite",
-    "dev:mobile": "concurrently -k -n api,web -c blue,green \"npm:server\" \"vite --mode mobile\"",
-    "server": "node server/index.js",
-    "start": "node server/index.js",
+    "dev:web": "npm run dev -w frontend",
+    "dev:mobile": "concurrently -k -n api,web -c blue,green \"npm:server\" \"npm run dev:mobile -w frontend\"",
     "dev:all": "npm run dev",
-    "build": "tsc && vite build",
-    "preview": "vite preview",
-    "test:links": "node --experimental-strip-types --no-warnings --test src/utils/slugify.test.ts",
-    "test:totp": "node --experimental-strip-types --no-warnings --test src/services/crypto/totp.test.ts",
-    "test:ar": "node --experimental-strip-types --no-warnings --test src/services/ar/fitCheck.test.ts src/services/ar/browserSupport.test.ts",
-    "s3:cors": "node server/scripts/apply-s3-cors.js",
-    "s3:ar-page": "node server/scripts/upload-ar-page.js",
-    "s3:backfill-owners": "node server/scripts/backfill-owners.js"
+    "server": "npm run start -w backend",
+    "start": "npm run start -w backend",
+    "build": "npm run build -w frontend",
+    "preview": "npm run preview -w frontend",
+    "test:links": "npm run test:links -w frontend",
+    "test:totp": "npm run test:totp -w frontend",
+    "test:ar": "npm run test:ar -w frontend",
+    "s3:cors": "npm run s3:cors -w backend",
+    "s3:ar-page": "npm run s3:ar-page -w backend",
+    "s3:backfill-owners": "npm run s3:backfill-owners -w backend"
   },
   "engines": {
     "node": ">=18"
   },
-  "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1123.0",
-    "@aws-sdk/client-s3": "^3.1119.0",
-    "@aws-sdk/s3-request-presigner": "^3.1123.0",
-    "@aws-sdk/util-dynamodb": "^3.996.9",
-    "@gltf-transform/core": "^4.5.1",
-    "@gltf-transform/extensions": "^4.5.1",
-    "@gltf-transform/functions": "^4.5.1",
-    "@google/model-viewer": "^4.0.0",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "fix-webm-duration": "^1.0.6",
-    "lucide-react": "^1.35.0",
-    "mediabunny": "1.61.6",
-    "meshoptimizer": "^0.22.0",
-    "multer": "^2.0.1",
-    "qrcode.react": "^4.2.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-router-dom": "^7.18.2"
-  },
   "devDependencies": {
-    "@types/node": "^26.6.3",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-basic-ssl": "^1.2.0",
-    "@vitejs/plugin-react": "^4.3.3",
-    "concurrently": "^9.1.2",
-    "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "concurrently": "^9.1.2"
   }
 }
