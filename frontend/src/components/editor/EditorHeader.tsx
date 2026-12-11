@@ -22,7 +22,6 @@ import {
   PlayIcon,
   HistoryIcon,
 } from '../icons';
-import { Menu } from '../common/Menu';
 import { UserBadge } from '../common/UserBadge';
 import { SharePopover } from './SharePopover';
 import { configFingerprint } from '../../utils/versionSnapshot';
@@ -38,13 +37,14 @@ import {
   nextVersion,
   resolveBinary,
 } from '../../services/publishService';
-import { exportModel, downloadBlob } from '../../services/modelExport';
+import { exportModel, downloadBlob, exportNeedsZip, safeFileName, zipFiles } from '../../services/modelExport';
 import { EditorMainMenu, ExportRequest } from './EditorMainMenu';
 import { setAutosaveEnabled, useAutosaveEnabled } from '../../utils/autosavePreference';
 import { ModelViewerCard } from '../common/ModelViewerCard';
-import { syncActiveVariantToConfig } from '../../utils/variantIsolation';
+import { syncActiveVariantToConfig, syncDefaultVariantLabel } from '../../utils/variantIsolation';
 import { Boxes, Layers3 } from 'lucide-react';
 import { getPublicPath } from '../../utils/slugify';
+import { isModelLive } from '../../utils/publishState';
 
 interface EditorHeaderProps {
   model: ModelItem;
@@ -90,12 +90,13 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
   onSelectTarget,
   onUpdateConfig,
 }) => {
-  const { duplicateModel, archiveModel, archiveProject, restoreProject, projects: storeProjects, archived: archivedModels, publishProject, updateProjectPublishStatus, setProjectShareToWeb, setProjectPrivateRestrict, setProjectViewerModes, updateModel, showToast } = useStore();
+  const { duplicateModel, archiveProject, restoreProject, projects: storeProjects, archived: archivedModels, publishProject, updateProjectPublishStatus, setProjectShareToWeb, setProjectPrivateRestrict, setProjectViewerModes, updateModel, showToast } = useStore();
   const { currentUser } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [nameMenuOpen, setNameMenuOpen] = useState(false);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(model.name);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
-  const nameBtnRef = useRef<HTMLButtonElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const shareBtnRef = useRef<HTMLButtonElement>(null);
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishBtnState, setPublishBtnState] = useState<'idle' | 'publishing' | 'updating' | 'updated_success'>('idle');
@@ -224,13 +225,21 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
         : await resolveBinary(model.id, null, model.src);
       const source = res.blob || (res.url ? await fetch(res.url).then((r) => (r.ok ? r.blob() : null)) : null);
       if (!source) throw new Error('The 3D file for this model could not be found.');
-      const { blob, ext } = await exportModel(
+      const modelName = safeFileName(model.name || 'model');
+      const files = await exportModel(
         { model: source, materials: config?.materials, variant },
-        { ...req, selectedNames: selectedPartNames, hiddenParts: config?.hiddenParts || [] }
+        { ...req, selectedNames: selectedPartNames, hiddenParts: config?.hiddenParts || [] },
+        modelName
       );
-      const base = (model.name || 'model').trim().replace(/[\\/:*?"<>|]+/g, '_') || 'model';
-      downloadBlob(blob, `${base}.${ext}`);
-      showToast(`Exported ${base}.${ext}`);
+      if (exportNeedsZip(req)) {
+        // Extra options on: one ZIP named after the project and the model.
+        const zipName = `${safeFileName(project?.name || 'Project', 'Project')} - ${modelName}.zip`;
+        downloadBlob(await zipFiles(files), zipName);
+        showToast(`Exported ${zipName}`);
+      } else {
+        downloadBlob(files[0].blob, files[0].path);
+        showToast(`Exported ${files[0].path}`);
+      }
     } catch (err: any) {
       console.error('[EditorHeader] Export failed:', err);
       showToast(err?.message || 'Export failed.');
@@ -282,15 +291,42 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
     onSelectTarget({ t: 'scene' });
   };
 
-  const nameMenuItems = [
-    { text: 'Rename', key: 'R', run: () => onOpenRename?.() },
-    {
-      text: project.cat ? `Category (${project.cat})` : 'Select category…',
-      run: () => onOpenCategory?.(),
-    },
-    { text: 'Duplicate', key: 'D', run: () => duplicateModel(model.id) },
-    { text: 'Archive', danger: true, run: () => archiveModel(model.id) },
-  ];
+  useEffect(() => {
+    if (!isEditingName) {
+      setDraftName(model.name);
+    }
+  }, [model.name, isEditingName]);
+
+  useEffect(() => {
+    if (isEditingName) {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
+    }
+  }, [isEditingName]);
+
+  const startEditingName = () => {
+    if (isModelLive(model)) {
+      showToast('This model is live, so its name can no longer be changed');
+      return;
+    }
+    setDraftName(model.name);
+    setIsEditingName(true);
+  };
+
+  const commitNameEdit = () => {
+    const trimmed = draftName.trim();
+    setIsEditingName(false);
+    if (trimmed && trimmed !== model.name) {
+      updateModel(model.id, (m) => ({
+        ...m,
+        name: trimmed,
+        cfg: syncDefaultVariantLabel(m.cfg, trimmed),
+      }));
+      showToast('Model Renamed');
+    } else {
+      setDraftName(model.name);
+    }
+  };
 
   // Links name the model being edited once it has been published; until then
   // the project link opens the project's default model.
@@ -792,16 +828,37 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
 
       {/* Center of Container: Model Name & Status Pill */}
       <div className="hdr-center">
-        <button
-          ref={nameBtnRef}
-          className="namebtn"
-          onClick={() => setNameMenuOpen(true)}
-          title={`${model.name} — actions & rename`}
-          aria-label={`Model ${model.name}. Actions and rename`}
-        >
-          <span className="namebtn__model">{model.name}</span>
-          <ChevronDownIcon size={11} />
-        </button>
+        {isEditingName ? (
+          <input
+            ref={nameInputRef}
+            type="text"
+            className="namebtn namebtn--editing"
+            value={draftName}
+            onChange={(e) => setDraftName(e.target.value)}
+            onBlur={commitNameEdit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitNameEdit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setDraftName(model.name);
+                setIsEditingName(false);
+              }
+            }}
+            aria-label="Edit model name"
+          />
+        ) : (
+          <button
+            type="button"
+            className="namebtn"
+            onDoubleClick={startEditingName}
+            title={`${model.name} — double-click to rename`}
+            aria-label={`Model ${model.name}. Double-click to rename`}
+          >
+            <span className="namebtn__model">{model.name}</span>
+          </button>
+        )}
 
         {/* <span
           className={`chip ${isProjectPublished && project.publishStatus !== 'failed' ? 'live' : ''}`}
@@ -920,13 +977,6 @@ export const EditorHeader: React.FC<EditorHeaderProps> = ({
         onExport={handleExport}
         hasSelection={selectedPartNames.length > 0}
         hasHiddenParts={(config?.hiddenParts || []).length > 0}
-      />
-
-      <Menu
-        isOpen={nameMenuOpen}
-        anchorEl={nameBtnRef.current}
-        items={nameMenuItems}
-        onClose={() => setNameMenuOpen(false)}
       />
 
       <SharePopover

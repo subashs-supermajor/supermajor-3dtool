@@ -25,6 +25,7 @@ import {
   Scan,
   Droplet,
   Expand,
+  Eye as EyeIcon,
 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ModelItem, ProjectItem, SelectionTarget, SceneConfig, HotspotItem, VersionSnapshot, AnimEditState, VariantItem, VariantCameraState } from '../../types';
@@ -34,6 +35,7 @@ import {
   cloneDefaultVariantSettings,
   syncActiveVariantToConfig,
   switchActiveVariantInConfig,
+  syncDefaultVariantLabel,
 } from '../../utils/variantIsolation';
 import { useAuth } from '../../context/AuthContext';
 import { Rail } from '../../components/shell/Rail';
@@ -75,7 +77,7 @@ import { ConfirmationModal } from '../../components/common/ConfirmationModal';
 import { isProjectLive, isModelLive } from '../../utils/publishState';
 import { CategoryModal } from '../../components/modals/CategoryModal';
 import { VersionCompareModal } from '../../components/modals/VersionCompareModal';
-import { computeConfigChangeSummary } from '../../utils/versionDiff';
+import { computeConfigChangeSummary, listVersionDifferences, sceneKey, versionDisplayName } from '../../utils/versionDiff';
 import { isHotspotInScope } from '../../utils/hotspotScope';
 import { deleteModelFile, saveModelFile, registerLiveBlob, saveJSONRecord } from '../../services/db/modelStorage';
 import { convertGltfPbrIfNeeded } from '../../utils/gltfPbrConverter';
@@ -421,6 +423,10 @@ export const StudioWorkspacePage: React.FC = () => {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const newProjectFileInputRef = useRef<HTMLInputElement>(null);
+  // File picker opened straight away when a variant is added; the chosen file
+  // becomes that new variant's 3D model.
+  const newVariantFileInputRef = useRef<HTMLInputElement>(null);
+  const newVariantIdRef = useRef<string | null>(null);
   const lastCreatedRef = useRef<{ projectId: string; modelId: string } | null>(null);
   const [isVideoExportModalOpen, setIsVideoExportModalOpen] = useState(false);
   const [isExitConfirmOpen, setIsExitConfirmOpen] = useState(false);
@@ -577,7 +583,7 @@ export const StudioWorkspacePage: React.FC = () => {
                         sceneSettings: { ...(v.sceneSettings || v.scene || nextCfg.scene), ...RECOMMENDED_SCENE_LOOK },
                       }
                     : {}),
-                  label: rawName,
+                  label: isModelLive(m) ? m.name : rawName,
                   src: blobUrl,
                   fileName: file.name,
                   mb,
@@ -707,9 +713,9 @@ export const StudioWorkspacePage: React.FC = () => {
   const confirmDeleteVariant = (varId: string) => {
     const row = (activeConfig?.variants || []).find((v) => v.id === varId);
     askToConfirm(
-      'Delete variant?',
-      `"${row?.label || 'This variant'}" and its 3D model file will be removed. This can't be undone.`,
-      'Delete variant',
+      'Delete?',
+      `"${row?.label || 'This variant'}" Variant will be permanently deleted. Are Your Sure ?`,
+      'Delete',
       () => deleteVariantRow(varId)
     );
   };
@@ -866,8 +872,11 @@ export const StudioWorkspacePage: React.FC = () => {
     if (!activeModel.src && cfg.scene) {
       cfg.scene.ground = false;
     }
+    if (activeModel.src && activeModel.name) {
+      return syncDefaultVariantLabel(cfg, activeModel.name, true) || cfg;
+    }
     return cfg;
-  }, [activeModel?.cfg, activeModel?.src]);
+  }, [activeModel?.cfg, activeModel?.src, activeModel?.name]);
 
   const activeVarKey = activeConfig.activeVariant || activeConfig.variants?.[0]?.id || 'c1';
   const currentUndoStack = undoStacksByVariant[activeVarKey] || [];
@@ -944,81 +953,109 @@ export const StudioWorkspacePage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appMode, activeModelId, activeModel?.cfg]);
 
-  // Debounced Auto-save Engine (Groups related modifications)
-  const autoSaveTimerRef = React.useRef<any>(null);
+  // Auto-save: at most one automatic version every minute. The first edit
+  // after a save starts the timer; later edits don't restart it, so steady
+  // editing still gets a version every minute, holding the latest state then.
+  // Unsaved edits are also saved straight away when you leave the editor,
+  // switch model, or close the page.
+  const AUTO_SAVE_INTERVAL_MS = 60 * 1000;
+  const autoSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastAutoSavedConfigRef = React.useRef<string>('');
   const autosaveEnabled = useAutosaveEnabled();
-
+  // Updated after each commit (not during render), so when the model switches
+  // the flush below still sees the model that was being edited.
+  const autoSaveLatestRef = React.useRef({ activeModelId, activeModel, previewing: !!previewingVersion });
   React.useEffect(() => {
-    if (appMode !== 'editor' || !activeModelId || !activeModel) return;
-    if (previewingVersion) return; // Do not auto-save while in preview mode
-    if (!autosaveEnabled) return; // Turned off in the editor's Settings menu
+    autoSaveLatestRef.current = { activeModelId, activeModel, previewing: !!previewingVersion };
+  });
 
-    const currentConfigStr = configFingerprint(activeConfig);
-    if (lastAutoSavedConfigRef.current === currentConfigStr) return;
-
+  const cancelAutoSaveTimer = React.useCallback(() => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  }, []);
+
+  /** Adds an automatic version of the model last on stage, if it changed since the last version. */
+  const saveAutoVersionNow = React.useCallback(() => {
+    const latest = autoSaveLatestRef.current;
+    if (latest.previewing || !latest.activeModelId || !latest.activeModel) return;
+    const modelId = latest.activeModelId;
+    const currentCfg = latest.activeModel.cfg || getDefaultSceneConfig();
+    const currentKey = configFingerprint(currentCfg);
+    const lastSavedVersion = (currentCfg.versions || [])[0];
+
+    // Nothing new since the last saved version: don't save a duplicate.
+    if (lastSavedVersion && configFingerprint(lastSavedVersion.cfg) === currentKey) {
+      lastAutoSavedConfigRef.current = currentKey;
+      return;
+    }
+    const changes = computeConfigChangeSummary(lastSavedVersion?.cfg, currentCfg);
+    if (changes.length === 0 || (changes.length === 1 && changes[0] === 'Initial project snapshot')) {
+      lastAutoSavedConfigRef.current = currentKey;
+      return;
     }
 
-    autoSaveTimerRef.current = setTimeout(() => {
-      if (!activeModelId || !activeModel) return;
-      const currentCfg = activeModel.cfg || getDefaultSceneConfig();
-      const existingVersions = currentCfg.versions || [];
-      const lastSavedVersion = existingVersions[0];
-
-      // Nothing new since the last saved version: don't save a duplicate.
-      // (Compared with the same fingerprint used above, so a save doesn't
-      // schedule another one.)
-      if (lastSavedVersion && configFingerprint(lastSavedVersion.cfg) === configFingerprint(currentCfg)) {
-        lastAutoSavedConfigRef.current = currentConfigStr;
-        return;
-      }
-
-      // Compute if there are meaningful differences
-      const changes = computeConfigChangeSummary(lastSavedVersion?.cfg, currentCfg);
-      if (changes.length === 0 || (changes.length === 1 && changes[0] === 'Initial project snapshot')) {
-        lastAutoSavedConfigRef.current = currentConfigStr;
-        return;
-      }
-
-      const autoSnapshot: VersionSnapshot = {
-        id: 'ver_auto_' + Date.now(),
-        timestamp: new Date().toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          month: 'short',
-          day: 'numeric',
-        }),
-        createdAt: Date.now(),
-        user: 'System Auto-save',
-        name: `Auto-save: ${changes[0]}`,
-        note: `Auto-save: ${changes[0]}`,
-        description: changes.join(' · '),
-        type: 'auto',
-        changeSummary: changes,
-        cfg: snapshotCfg(currentCfg),
-      };
-
-      const updatedVersions = [autoSnapshot, ...existingVersions.slice(0, MAX_VERSIONS)];
-
-      updateModel(activeModelId, (prev) => ({
-        ...prev,
-        cfg: {
-          ...(prev.cfg || currentCfg),
-          versions: updatedVersions,
-        },
-      }));
-
-      lastAutoSavedConfigRef.current = currentConfigStr;
-    }, 6000); // 6-second debounce for grouping related modifications
-
-    return () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-      }
+    const autoSnapshot: VersionSnapshot = {
+      id: 'ver_auto_' + Date.now(),
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', month: 'short', day: 'numeric' }),
+      createdAt: Date.now(),
+      user: 'System Auto-save',
+      name: `Auto-save: ${changes[0]}`,
+      note: `Auto-save: ${changes[0]}`,
+      description: changes.join(' · '),
+      type: 'auto',
+      changeSummary: changes,
+      cfg: snapshotCfg(currentCfg),
     };
-  }, [activeConfig, activeModelId, appMode, previewingVersion, autosaveEnabled]);
+    updateModel(modelId, (prev) => ({
+      ...prev,
+      cfg: {
+        ...(prev.cfg || currentCfg),
+        versions: [autoSnapshot, ...((prev.cfg || currentCfg).versions || []).slice(0, MAX_VERSIONS)],
+      },
+    }));
+    lastAutoSavedConfigRef.current = currentKey;
+  }, [updateModel]);
+
+  /** Saves pending edits now (leaving, switching model, closing the page). */
+  const flushAutoSave = React.useCallback(() => {
+    if (!autoSaveTimerRef.current) return; // nothing waiting to be saved
+    cancelAutoSaveTimer();
+    saveAutoVersionNow();
+  }, [cancelAutoSaveTimer, saveAutoVersionNow]);
+  const flushAutoSaveRef = React.useRef(flushAutoSave);
+  flushAutoSaveRef.current = flushAutoSave;
+
+  // Leaving the editor, switching model, or unmounting: save what's pending.
+  React.useEffect(() => () => flushAutoSaveRef.current(), [activeModelId, appMode]);
+
+  // Closing or reloading the page.
+  React.useEffect(() => {
+    const onLeave = () => flushAutoSaveRef.current();
+    window.addEventListener('pagehide', onLeave);
+    window.addEventListener('beforeunload', onLeave);
+    return () => {
+      window.removeEventListener('pagehide', onLeave);
+      window.removeEventListener('beforeunload', onLeave);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (appMode !== 'editor' || !activeModelId || !activeModel || !autosaveEnabled || previewingVersion) {
+      cancelAutoSaveTimer();
+      return;
+    }
+    if (lastAutoSavedConfigRef.current === configFingerprint(activeConfig)) return;
+    if (autoSaveTimerRef.current) return; // already scheduled
+
+    const modelIdAtStart = activeModelId;
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      if (autoSaveLatestRef.current.activeModelId !== modelIdAtStart) return;
+      saveAutoVersionNow();
+    }, AUTO_SAVE_INTERVAL_MS);
+  }, [activeConfig, activeModelId, activeModel, appMode, previewingVersion, autosaveEnabled, cancelAutoSaveTimer, saveAutoVersionNow]);
 
   // Safety fallback: prevent blank screen if the current active model is
   // archived or removed. Debounced: right after a page refresh, `activeModel`
@@ -1274,6 +1311,72 @@ export const StudioWorkspacePage: React.FC = () => {
     }));
   };
 
+  // Bumped to remount the 3D stage, so a restored version is fully re-applied
+  // (materials, camera, hotspots), not only the settings the stage watches.
+  const [stageReloadKey, setStageReloadKey] = useState(0);
+
+  /**
+   * Puts a saved version back on stage. The current scene is kept first as a
+   * "Backup before restoring" entry, so the restore can itself be undone.
+   * Applied directly (not through handleUpdateActiveConfig), which would
+   * otherwise drop the restore when the version had another active variant and
+   * replace the version's camera with the live one.
+   */
+  const restoreVersion = (snapshot: VersionSnapshot) => {
+    if (!activeModelId || !activeModel) return;
+    const currentCfg = activeModel.cfg ? ensureVariantSettings(activeModel.cfg) : getDefaultSceneConfig();
+    const name = versionDisplayName(snapshot);
+
+    if (sceneKey(snapshot.cfg) === sceneKey(currentCfg)) {
+      setPreviewingVersion(null);
+      showToast('Already the current version');
+      return;
+    }
+
+    const userName = currentUser
+      ? `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || 'Admin User'
+      : 'Author';
+    const backup: VersionSnapshot = {
+      id: 'ver_backup_' + Date.now(),
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', month: 'short', day: 'numeric' }),
+      createdAt: Date.now(),
+      user: userName,
+      name: `Backup before restoring "${name}"`,
+      note: `Backup before restoring "${name}"`,
+      description: 'Scene as it was before a restore',
+      type: 'restore',
+      changeSummary: ['Scene before restore'],
+      cfg: snapshotCfg(currentCfg),
+    };
+
+    const restored = ensureVariantSettings({
+      ...snapshotCfg(snapshot.cfg),
+      versions: [backup, ...(currentCfg.versions || [])].slice(0, MAX_VERSIONS + 1),
+    });
+
+    // One Undo step takes the restore back.
+    undoGroupRef.current = { variantId: '', at: 0 };
+    setUndoStacksByVariant((prev) => ({
+      ...prev,
+      [activeVarKey]: [...(prev[activeVarKey] || []).slice(-30), currentCfg],
+    }));
+    setRedoStacksByVariant((prev) => ({ ...prev, [activeVarKey]: [] }));
+
+    // The restored scene is already in the history; don't auto-save it again.
+    cancelAutoSaveTimer();
+    lastAutoSavedConfigRef.current = configFingerprint(restored);
+
+    updateModel(activeModelId, (prev) => ({
+      ...prev,
+      cfg: restored,
+      status: prev.status === 'published' ? 'draft' : prev.status,
+    }));
+    setPreviewingVersion(null);
+    setCompareVersion(null);
+    setStageReloadKey((k) => k + 1);
+    showToast('Version restored');
+  };
+
   const handleUndo = () => {
     if (currentUndoStack.length === 0 || !activeModelId || !activeModel) return;
     undoGroupRef.current = { variantId: '', at: 0 }; // the next edit starts a new step
@@ -1494,6 +1597,7 @@ export const StudioWorkspacePage: React.FC = () => {
             previewingVersion={previewingVersion}
             onTogglePreview={(ver) => setPreviewingVersion(ver)}
             onOpenCompare={(ver) => setCompareVersion(ver)}
+            onRestore={restoreVersion}
           />
         );
       case 'screenshot':
@@ -1618,12 +1722,16 @@ export const StudioWorkspacePage: React.FC = () => {
                       }
                       setRenameModalConfig({
                         isOpen: true,
-                        title: 'Rename model',
+                        title: 'Rename Model',
                         label: 'Model name',
                         initialValue: model.name,
                         onSave: (newName) => {
-                          updateModel(model.id, (m) => ({ ...m, name: newName }));
-                          showToast('Model renamed');
+                          updateModel(model.id, (m) => ({
+                            ...m,
+                            name: newName,
+                            cfg: syncDefaultVariantLabel(m.cfg, newName),
+                          }));
+                          showToast('Model Renamed');
                         },
                       });
                     }}
@@ -1715,8 +1823,12 @@ export const StudioWorkspacePage: React.FC = () => {
                   submitLabel: 'Save',
                   initialValue: activeModel.name,
                   onSave: (newName) => {
-                    updateModel(modelId, (m) => ({ ...m, name: newName }));
-                    showToast('Model renamed');
+                    updateModel(modelId, (m) => ({
+                      ...m,
+                      name: newName,
+                      cfg: syncDefaultVariantLabel(m.cfg, newName),
+                    }));
+                    showToast('Model Renamed');
                   },
                 });
               }}
@@ -1824,6 +1936,10 @@ export const StudioWorkspacePage: React.FC = () => {
                     }));
                     setEditorTarget({ t: 'variant', id: newId });
                     showToast('New variant added');
+                    // Open the system file picker now, while the click still
+                    // counts as a user action (browsers block it later).
+                    newVariantIdRef.current = newId;
+                    newVariantFileInputRef.current?.click();
                   }}
                   onDeleteVariant={(varId) => {
                     if (isPreviewMode) return;
@@ -1869,108 +1985,62 @@ export const StudioWorkspacePage: React.FC = () => {
               )}
 
               <div style={{ flex: 1, minWidth: 0, position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                {/* Live 3D Version Preview Top Banner */}
-                {previewingVersion && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '14px',
-                      left: '50%',
-                      transform: 'translateX(-50%)',
-                      zIndex: 80,
-                      background: 'rgba(17, 17, 17, 0.94)',
-                      backdropFilter: 'blur(8px)',
-                      color: '#ffffff',
-                      padding: '7px 16px',
-                      borderRadius: '30px',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.3)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      fontSize: '11.5px',
-                      border: '1px solid rgba(255,255,255,0.15)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ fontSize: '13px' }}>👁️</span>
-                      <span>
-                        Previewing <strong>{previewingVersion.name || previewingVersion.note}</strong> (Read-Only)
-                      </span>
+                {/* Version preview bar: what is being previewed, how it differs, and Restore */}
+                {previewingVersion && (() => {
+                  const pvDiffs = listVersionDifferences(previewingVersion.cfg, activeConfig);
+                  const pvSame = sceneKey(previewingVersion.cfg) === sceneKey(activeConfig);
+                  return (
+                    <div className="vprev" role="status">
+                      <div className="vprev-top">
+                        <EyeIcon size={14} />
+                        <div className="vprev-text">
+                          <div className="vprev-name">
+                            Previewing <strong>{versionDisplayName(previewingVersion)}</strong>
+                          </div>
+                          <div className="vprev-meta">
+                            {previewingVersion.timestamp}
+                            {' · '}
+                            {pvSame
+                              ? 'No changes'
+                              : pvDiffs.length
+                              ? `${pvDiffs.length} change${pvDiffs.length === 1 ? '' : 's'}`
+                              : 'Small changes'}
+                          </div>
+                        </div>
+                        <div className="vprev-btns">
+                          <button type="button" className="vprev-exit" onClick={() => setPreviewingVersion(null)}>
+                            Exit
+                          </button>
+                          <button
+                            type="button"
+                            className="vprev-restore"
+                            disabled={pvSame}
+                            onClick={() => restoreVersion(previewingVersion)}
+                          >
+                            Restore
+                          </button>
+                        </div>
+                      </div>
+                      {pvDiffs.length > 0 && (
+                        <ul className="vprev-list">
+                          {pvDiffs.slice(0, 4).map((d, i) => (
+                            <li key={i}>
+                              <span className="k">{d.label}</span>
+                              <span className="v">{d.before}</span>
+                              <span className="was">(now {d.after})</span>
+                            </li>
+                          ))}
+                          {pvDiffs.length > 4 && <li className="more">+{pvDiffs.length - 4} more</li>}
+                        </ul>
+                      )}
                     </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <button
-                        type="button"
-                        style={{
-                          height: '24px',
-                          padding: '0 10px',
-                          borderRadius: '12px',
-                          border: '1px solid rgba(255,255,255,0.3)',
-                          background: 'transparent',
-                          color: '#fff',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                          fontWeight: 500,
-                        }}
-                        onClick={() => setPreviewingVersion(null)}
-                      >
-                        Exit Preview
-                      </button>
-
-                      <button
-                        type="button"
-                        style={{
-                          height: '24px',
-                          padding: '0 12px',
-                          borderRadius: '12px',
-                          border: 'none',
-                          background: '#2563EB',
-                          color: '#fff',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                          fontWeight: 600,
-                        }}
-                        onClick={() => {
-                          const currentUserName = currentUser
-                            ? `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || 'Admin User'
-                            : 'Author';
-
-                          const safetyBackup: VersionSnapshot = {
-                            id: 'ver_backup_' + Date.now(),
-                            timestamp: new Date().toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              month: 'short',
-                              day: 'numeric',
-                            }),
-                            createdAt: Date.now(),
-                            user: currentUserName,
-                            name: `Backup before restoring "${previewingVersion.name || previewingVersion.note}"`,
-                            note: `Backup before restoring "${previewingVersion.name || previewingVersion.note}"`,
-                            description: 'Automatic safety checkpoint created before version restore',
-                            type: 'restore',
-                            changeSummary: ['Safety checkpoint before rollback'],
-                            cfg: snapshotCfg(activeConfig),
-                          };
-
-                          handleUpdateActiveConfig((c) => ({
-                            ...previewingVersion.cfg,
-                            versions: [safetyBackup, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
-                          }));
-
-                          setPreviewingVersion(null);
-                          showToast(`Restored version: "${previewingVersion.name || previewingVersion.note}"`);
-                        }}
-                      >
-                        Restore This Version
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* 3D Stage Canvas Viewport */}
                 <div style={{ flex: 1, position: 'relative', width: '100%', minHeight: 0, overflow: 'hidden', display: 'flex' }}>
                   <Stage
+                    key={`stage-${stageReloadKey}-${previewingVersion?.id ?? 'live'}`}
                     model={activeModel}
                     projectName={activeProject?.name}
                     config={previewingVersion ? previewingVersion.cfg : activeConfig}
@@ -2307,42 +2377,40 @@ export const StudioWorkspacePage: React.FC = () => {
           }}
         />
 
+        <input
+          ref={newVariantFileInputRef}
+          type="file"
+          accept=".glb,.gltf"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            const variantId = newVariantIdRef.current;
+            e.target.value = '';
+            newVariantIdRef.current = null;
+            if (!file || !variantId) return;
+            if (!/\.(glb|gltf)$/i.test(file.name)) {
+              const projectColor = activeProject?.tint
+                ? `var(--${activeProject.tint}, var(--accent, #C05621))`
+                : 'var(--accent, #C05621)';
+              showUnsupportedModal(file.name, projectColor);
+              return;
+            }
+            const tooLarge = uploadTooLargeMessage(file, maxUploadMb);
+            if (tooLarge) {
+              showToast(tooLarge);
+              return;
+            }
+            importFileIntoVariant(variantId, file, file.name.replace(/\.[^/.]+$/, ''));
+          }}
+        />
+
 
         <VersionCompareModal
           isOpen={!!compareVersion}
           onClose={() => setCompareVersion(null)}
           currentConfig={activeConfig}
           compareSnapshot={compareVersion}
-          onRestore={(snapshot) => {
-            const currentUserName = currentUser
-              ? `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || 'Admin User'
-              : 'Author';
-
-            const safetyBackup: VersionSnapshot = {
-              id: 'ver_backup_' + Date.now(),
-              timestamp: new Date().toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-                month: 'short',
-                day: 'numeric',
-              }),
-              createdAt: Date.now(),
-              user: currentUserName,
-              name: `Backup before restoring "${snapshot.name || snapshot.note}"`,
-              note: `Backup before restoring "${snapshot.name || snapshot.note}"`,
-              description: 'Automatic safety checkpoint created before version restore',
-              type: 'restore',
-              changeSummary: ['Safety checkpoint before rollback'],
-              cfg: snapshotCfg(activeConfig),
-            };
-
-            handleUpdateActiveConfig((c) => ({
-              ...snapshot.cfg,
-              versions: [safetyBackup, ...(c.versions || [])].slice(0, MAX_VERSIONS + 1),
-            }));
-            setCompareVersion(null);
-            showToast(`Restored version: "${snapshot.name || snapshot.note}"`);
-          }}
+          onRestore={restoreVersion}
         />
 
         {/* Video Export Modal */}

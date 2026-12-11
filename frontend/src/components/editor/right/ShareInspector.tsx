@@ -421,7 +421,7 @@ export const ShareInspector: React.FC<ShareInspectorProps> = ({
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
                 <Copy size={13} strokeWidth={2} />
-                <span>Copy embed code</span>
+                <span>Copy embed link</span>
               </span>
               {copiedKey === 'embed' && (
                 <span style={{ fontSize: '11px', color: '#16a34a', fontWeight: 600 }}>Copied!</span>

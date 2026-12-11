@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight, Check } from 'lucide-react';
 import { useStore } from '../../state/store';
-import { EXPORT_FORMATS, ExportFormat, ExportOptions, TextureSize } from '../../services/modelExport';
+import { EXPORT_FORMATS, ExportFormat, ExportOptions, TextureSize, exportNeedsZip } from '../../services/modelExport';
 
 type SubmenuId = 'edit' | 'export' | 'settings' | 'help';
 
@@ -32,7 +32,7 @@ const IMPERIAL_UNITS = [
   'Miles',
 ] as const;
 
-export type ExportRequest = Pick<ExportOptions, 'format' | 'textureSize' | 'textureQuality' | 'selectionOnly' | 'allUvMaps' | 'includeHidden'>;
+export type ExportRequest = Pick<ExportOptions, 'format' | 'textureSize' | 'textureQuality' | 'selectionOnly' | 'allUvMaps' | 'includeHidden' | 'exportTextures'>;
 
 interface EditorMainMenuProps {
   isOpen: boolean;
@@ -68,10 +68,15 @@ const TEXTURE_SIZES: Array<{ id: TextureSize; label: string }> = [
   { id: 512, label: '512 px' },
 ];
 
-const Toggle: React.FC<{ id: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }> = ({
+/**
+ * On/off switch. When `blocked` is set it looks disabled and, instead of
+ * switching, a click shows that message (why it can't be used right now).
+ */
+const Toggle: React.FC<{ id: string; checked: boolean; blocked?: string; onBlocked?: (msg: string) => void; onChange: (v: boolean) => void }> = ({
   id,
   checked,
-  disabled,
+  blocked,
+  onBlocked,
   onChange,
 }) => (
   <button
@@ -79,9 +84,10 @@ const Toggle: React.FC<{ id: string; checked: boolean; disabled?: boolean; onCha
     type="button"
     role="switch"
     aria-checked={checked}
-    disabled={disabled}
-    className={`emm-switch ${checked ? 'on' : ''}`}
-    onClick={() => onChange(!checked)}
+    aria-disabled={blocked ? true : undefined}
+    title={blocked}
+    className={`emm-switch ${checked ? 'on' : ''} ${blocked ? 'is-blocked' : ''}`}
+    onClick={() => (blocked ? onBlocked?.(blocked) : onChange(!checked))}
   >
     <span />
   </button>
@@ -115,6 +121,7 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
   const [selectionOnly, setSelectionOnly] = useState(false);
   const [allUvMaps, setAllUvMaps] = useState(false);
   const [includeHidden, setIncludeHidden] = useState(false);
+  const [exportTextures, setExportTextures] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   useLayoutEffect(() => {
@@ -151,7 +158,19 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
 
   if (!isOpen) return null;
 
-  const texturesApply = EXPORT_FORMATS.find((f) => f.id === format)?.textures ?? true;
+  const formatInfo = EXPORT_FORMATS.find((f) => f.id === format);
+  // Size applies to textures inside the file and to exported texture files;
+  // quality only where textures can be JPEG (GLB, glTF, or the texture files).
+  const sizeApplies = (formatInfo?.textures ?? true) || exportTextures;
+  const qualityApplies = (formatInfo?.lossyTextures ?? true) || exportTextures;
+  const uvApplies = (formatInfo?.uvSets ?? 4) > 1;
+  const effective = {
+    selectionOnly: selectionOnly && hasSelection,
+    allUvMaps: allUvMaps && uvApplies,
+    includeHidden: includeHidden && hasHiddenParts,
+    exportTextures,
+  };
+  const asZip = exportNeedsZip(effective);
 
   // Hover opens a side menu on desktop; click toggles it (touch, keyboard).
   const subProps = (id: SubmenuId) => ({
@@ -306,14 +325,7 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
   const handleDownload = async () => {
     setExporting(true);
     try {
-      await onExport({
-        format,
-        textureSize,
-        textureQuality,
-        selectionOnly: selectionOnly && hasSelection,
-        allUvMaps,
-        includeHidden,
-      });
+      await onExport({ format, textureSize, textureQuality, ...effective });
     } finally {
       setExporting(false);
     }
@@ -386,7 +398,7 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
             <select
               id="emm-texsize"
               value={String(textureSize)}
-              disabled={!texturesApply}
+              disabled={!sizeApplies}
               onChange={(e) => setTextureSize(e.target.value === 'original' ? 'original' : (Number(e.target.value) as TextureSize))}
             >
               {TEXTURE_SIZES.map((s) => (
@@ -406,27 +418,50 @@ export const EditorMainMenu: React.FC<EditorMainMenuProps> = ({
                 max={100}
                 step={5}
                 value={textureQuality}
-                disabled={!texturesApply}
+                disabled={!qualityApplies}
                 onChange={(e) => setTextureQuality(Math.min(100, Math.max(10, Number(e.target.value) || 100)))}
               />
               <span aria-hidden="true">%</span>
             </span>
           </label>
-          {!texturesApply && <p className="emm-note">{format.toUpperCase()} files hold shapes only, without textures.</p>}
+          {!sizeApplies && <p className="emm-note">{format.toUpperCase()} files have no textures. Turn on Export textures to save them.</p>}
+          {sizeApplies && !qualityApplies && <p className="emm-note">{format.toUpperCase()} keeps textures lossless.</p>}
           <div className="emm-field">
             <label htmlFor="emm-sel">Export selection only</label>
-            <Toggle id="emm-sel" checked={selectionOnly && hasSelection} disabled={!hasSelection} onChange={setSelectionOnly} />
+            <Toggle
+              id="emm-sel"
+              checked={effective.selectionOnly}
+              blocked={hasSelection ? undefined : 'Select a part of the model first'}
+              onBlocked={showToast}
+              onChange={setSelectionOnly}
+            />
           </div>
           <div className="emm-field">
             <label htmlFor="emm-uv">Export all UV maps</label>
-            <Toggle id="emm-uv" checked={allUvMaps} onChange={setAllUvMaps} />
+            <Toggle
+              id="emm-uv"
+              checked={effective.allUvMaps}
+              blocked={uvApplies ? undefined : `${format.toUpperCase()} holds only one UV map`}
+              onBlocked={showToast}
+              onChange={setAllUvMaps}
+            />
           </div>
           <div className="emm-field">
             <label htmlFor="emm-hidden">Export hidden objects</label>
-            <Toggle id="emm-hidden" checked={includeHidden && hasHiddenParts} disabled={!hasHiddenParts} onChange={setIncludeHidden} />
+            <Toggle
+              id="emm-hidden"
+              checked={effective.includeHidden}
+              blocked={hasHiddenParts ? undefined : 'No hidden parts to export'}
+              onBlocked={showToast}
+              onChange={setIncludeHidden}
+            />
+          </div>
+          <div className="emm-field">
+            <label htmlFor="emm-tex">Export textures</label>
+            <Toggle id="emm-tex" checked={exportTextures} onChange={setExportTextures} />
           </div>
           <button type="button" className="emm-download" disabled={exporting} onClick={handleDownload}>
-            {exporting ? 'Preparing…' : 'Download'}
+            {exporting ? 'Preparing…' : asZip ? 'Download ZIP' : 'Download'}
           </button>
         </div>
       )}

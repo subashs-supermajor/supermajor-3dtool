@@ -1,6 +1,5 @@
 import React from 'react';
 import { Modal } from './Modal';
-import { AlertTriangleIcon } from '../icons';
 
 interface ConfirmationModalProps {
   isOpen: boolean;
@@ -19,24 +18,18 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   message,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
-  isDanger = false,
   onConfirm,
   onClose,
 }) => {
   return (
     <Modal isOpen={isOpen} onClose={onClose}>
       <div className="mhead">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {isDanger && (
-            <span style={{ color: 'var(--red)' }}>
-              <AlertTriangleIcon size={18} />
-            </span>
-          )}
-          <h3>{title}</h3>
-        </div>
+        <h3>{title}</h3>
       </div>
       <div className="mbody">
-        <p style={{ fontSize: '13px', color: 'var(--ink-2)', lineHeight: 1.6 }}>{message}</p>
+        <p style={{ fontSize: '12.5px', color: 'var(--ink-2)', lineHeight: 1.55, margin: 0 }}>
+          {message}
+        </p>
       </div>
       <div className="mfoot">
         <button type="button" className="btn btn-sec" onClick={onClose}>
@@ -44,8 +37,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
         </button>
         <button
           type="button"
-          className={`btn ${isDanger ? 'btn-pri' : 'btn-pri'}`}
-          style={isDanger ? { background: 'var(--red)', color: '#fff' } : undefined}
+          className="btn btn-pri"
           onClick={() => {
             onConfirm();
             onClose();

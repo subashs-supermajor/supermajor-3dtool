@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutGrid, Table2, LayoutList } from 'lucide-react';
+import { LayoutGrid, Table2, LayoutList, type LucideIcon } from 'lucide-react';
 
 export type CollectionViewMode = 'grid' | 'table' | 'detail';
 
@@ -8,7 +8,7 @@ interface ViewModeToggleProps {
   onChange: (mode: CollectionViewMode) => void;
 }
 
-const MODES: Array<{ id: CollectionViewMode; label: string; Icon: React.FC<{ size?: number }> }> = [
+const MODES: Array<{ id: CollectionViewMode; label: string; Icon: LucideIcon }> = [
   { id: 'grid', label: 'Grid view', Icon: LayoutGrid },
   { id: 'table', label: 'Table view', Icon: Table2 },
   { id: 'detail', label: 'Detail view', Icon: LayoutList },

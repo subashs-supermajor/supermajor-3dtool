@@ -1,4 +1,4 @@
-﻿import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ProjectItem, ModelItem, RecycleBinEntry, OrgInfo, TeamMember, ActivityItem, EnvPreset, SceneConfig, PublishStatus, LightItem, SavedView, SceneAnimationConfig } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { getModelFile, deleteModelFile, registerLiveBlob, saveJSONRecord, getJSONRecord } from '../services/db/modelStorage';
@@ -821,7 +821,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               models: (p.models || []).map((m) => ({ ...m, cfg: compactVersionHistory(m.cfg) })),
             }));
           // Preserve in-memory projects that aren't yet in the older IndexedDB snapshot
-          const merged = [...filteredIdb];
+          const merged: ProjectItem[] = [...filteredIdb];
           for (const cur of baseProjects) {
             if (!merged.some((p) => p.id === cur.id)) {
               merged.push(cur);

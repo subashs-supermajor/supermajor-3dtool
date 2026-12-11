@@ -1285,6 +1285,8 @@ export const Stage: React.FC<StageProps> = ({
 
   // 3D Ground Grid rendered directly in the Three.js scene with depthTest=true.
   // Positioned at the base of the product model so the model is always above the grid.
+  const gridRetryRef = useRef(0);
+  const updateSceneGridRef = useRef<(() => void) | null>(null);
   const updateSceneGrid = useCallback(() => {
     const mv = mvRef.current;
     if (!mv) return;
@@ -1352,8 +1354,41 @@ export const Stage: React.FC<StageProps> = ({
     // so the grid lives in that group: panning then moves model and grid together,
     // exactly like moving the camera. Bounds are in world space; convert them.
     const holder = scene.target && typeof scene.target.add === 'function' ? scene.target : scene;
-    holder.updateMatrixWorld?.(true);
-    const base = bounds != null && holder !== scene
+    holder.updateWorldMatrix?.(true, true);
+    // Measure the model's base directly in the holder's own space. The model
+    // sits inside the holder, so this doesn't depend on where the camera target
+    // has moved the holder. (Converting world bounds back could use a stale
+    // holder position right after a reload with a saved camera, which put the
+    // grid through the middle of the model.)
+    const localBox = new THREE.Box3();
+    if (holder !== scene) {
+      const toHolder = new THREE.Matrix4().copy(holder.matrixWorld).invert();
+      const rel = new THREE.Matrix4();
+      const tmp = new THREE.Box3();
+      holder.traverse?.((obj: any) => {
+        if (!obj.isMesh || obj === existingGrid || obj.name === '__supermajor_3d_grid__' || isNonModelMesh(obj)) return;
+        const geo = obj.geometry;
+        if (!geo) return;
+        if (!geo.boundingBox) geo.computeBoundingBox?.();
+        if (!geo.boundingBox || geo.boundingBox.isEmpty()) return;
+        rel.multiplyMatrices(toHolder, obj.matrixWorld);
+        tmp.copy(geo.boundingBox).applyMatrix4(rel);
+        if (Number.isFinite(tmp.min.y)) localBox.union(tmp);
+      });
+    }
+    // Right after load the model may not be inside the holder yet; the grid
+    // would then be placed from stale world bounds (through the model's middle).
+    // Try again shortly; nothing else rebuilds the grid after a reload with a
+    // saved camera, such as a version preview.
+    if (holder !== scene && localBox.isEmpty() && gridRetryRef.current < 20) {
+      gridRetryRef.current += 1;
+      window.setTimeout(() => updateSceneGridRef.current?.(), 100);
+    } else if (!localBox.isEmpty()) {
+      gridRetryRef.current = 0;
+    }
+    const base = !localBox.isEmpty()
+      ? { x: (localBox.min.x + localBox.max.x) / 2, y: localBox.min.y, z: (localBox.min.z + localBox.max.z) / 2 }
+      : bounds != null && holder !== scene
       ? holder.worldToLocal(new THREE.Vector3(bounds.centerX, groundY, bounds.centerZ))
       : { x: bounds != null ? bounds.centerX : ((b as any)?.centerX ?? 0), y: groundY, z: bounds != null ? bounds.centerZ : ((b as any)?.centerZ ?? 0) };
     // The gap below the model must scale with it: a fixed 0.5mm gap is invisible
@@ -1412,6 +1447,7 @@ export const Stage: React.FC<StageProps> = ({
     queueModelViewerRender(mv);
   }, [config.ar.dims, config.scene.groundOffset, config.scene.mode, isGridVisible, getModelSceneBounds]);
 
+  updateSceneGridRef.current = updateSceneGrid;
   useEffect(() => {
     updateSceneGrid();
   }, [updateSceneGrid]);
@@ -5051,7 +5087,13 @@ export const Stage: React.FC<StageProps> = ({
           <ModelViewerLoader
             loadingStage={loadingStage}
             progress={loadingProgress}
-            modelName={model?.name || '3D Model'}
+            modelName={
+              activeVariantObj && activeVariantObj.id !== config.variants[0]?.id
+                ? (activeVariantObj.fileName
+                    ? activeVariantObj.fileName.replace(/\.(glb|gltf)$/i, '')
+                    : activeVariantObj.label) || model?.name || '3D Model'
+                : model?.name || activeVariantObj?.label || '3D Model'
+            }
             error={loadError}
             onRetry={() => {
               setLoadError(null);
@@ -5137,6 +5179,9 @@ export const Stage: React.FC<StageProps> = ({
             filter: config.scene.saturation !== undefined ? `saturate(${config.scene.saturation})` : undefined,
           }}
         >
+          {/* No built-in loading bar: the model has its own loader overlay, and
+              environment pictures show their loading in the environment picker. */}
+          <div slot="progress-bar" hidden />
           {/* Dynamic 3D Hotspot Pins & Interactive Onclick Info (scoped to active variant) */}
           {(() => {
             const visibleHotspots = getScopedHotspots(config, model.id, { includeHidden: false });

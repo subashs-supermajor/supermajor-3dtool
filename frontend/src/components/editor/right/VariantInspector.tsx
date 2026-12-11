@@ -429,7 +429,6 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
                     left: 0,
                     right: 0,
                     padding: '4px 8px',
-                    background: 'linear-gradient(to top, rgba(0,0,0,0.7), transparent)',
                     color: '#ffffff',
                     fontSize: '11px',
                     fontWeight: 600,
@@ -438,10 +437,6 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
                     alignItems: 'center',
                   }}
                 >
-                  <span>{v.label}</span>
-                  <span style={{ fontSize: '9px', background: 'rgba(255,255,255,0.25)', padding: '1px 5px', borderRadius: '4px' }}>
-                    {v.hex}
-                  </span>
                 </div>
               </div>
 
@@ -597,7 +592,7 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
         </div>
 
         {/* 3D Model Attachment for Variant */}
-        <div className="grp">
+        {/* <div className="grp">
           <div className="gh">Variant 3D Model Asset</div>
 
           {v.src ? (
@@ -689,7 +684,7 @@ export const VariantInspector: React.FC<VariantInspectorProps> = ({
               Delete variant
             </button>
           )}
-        </div>
+        </div> */}
       </div>
 
       {/* Full Resolution Image Lightbox Modal */}

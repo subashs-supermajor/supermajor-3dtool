@@ -408,3 +408,27 @@ export function getEffectiveVariantSettings(
     hiddenParts: targetVariant?.hiddenParts || config.hiddenParts || [],
   };
 }
+
+/**
+ * Updates the default variant's label to match the model name.
+ * When `onlyIfDefault` is true, preserves any custom label the user already set.
+ */
+export function syncDefaultVariantLabel(
+  cfg: SceneConfig | undefined,
+  label: string,
+  onlyIfDefault = false
+): SceneConfig | undefined {
+  const trimmed = label.trim();
+  if (!cfg?.variants?.length || !trimmed || trimmed === 'Untitled' || trimmed === 'Untitled Model') {
+    return cfg;
+  }
+  return {
+    ...cfg,
+    variants: cfg.variants.map((v, idx) => {
+      const isDefault = v.id === 'c1' || v.id === 'default' || idx === 0;
+      if (!isDefault) return v;
+      if (onlyIfDefault && v.label && v.label !== 'Default') return v;
+      return { ...v, label: trimmed };
+    }),
+  };
+}

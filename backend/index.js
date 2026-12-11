@@ -305,16 +305,14 @@ if (existsSync(DIST_DIR)) {
   });
 }
 
-app.listen(PORT, () => {
-  // console.log(`[publish-api] listening on http://localhost:${PORT}`);
-  // console.log(
-  //   s3Config.configured
-  //     ? `[publish-api] S3 bucket "${s3Config.bucket}" (${s3Config.region})`
-  //     : `[publish-api] ⚠️  no AWS credentials — set backend/.env before publishing`
-  // );
-  // console.log(
-  //   existsSync(DIST_DIR)
-  //     ? `[publish-api] serving frontend from ${DIST_DIR}`
-  //     : `[publish-api] no dist/ — run "npm run build" to serve the app from here too`
-  // );
+const server = app.listen(PORT, () => {
+  console.log(`[publish-api] listening on http://localhost:${PORT}`);
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[publish-api] Port ${PORT} is already in use. Stop the existing process on port ${PORT} or set a different PORT in backend/.env.`);
+    process.exit(1);
+  }
+  throw err;
 });

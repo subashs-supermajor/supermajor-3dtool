@@ -955,7 +955,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
               )}
               {config.variants.length > 1 && onDeleteVariant && (
                 <span
-                  title="Delete variant"
+                  title="Delete"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -1580,13 +1580,13 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
             <BoxIcon size={13} />
             <span className="n">AR</span>
           </button> */}
-          <button
+          {/* <button
             className={`li ${isSelected('share') ? 'on' : ''}`}
             onClick={() => onSelectTarget({ t: 'share' })}
           >
             <ShareIcon size={13} />
             <span className="n">Share &amp; embed</span>
-          </button>
+          </button> */}
           <button
             className={`li ${isSelected('inspect') ? 'on' : ''}`}
             onClick={() => onSelectTarget({ t: 'inspect' })}

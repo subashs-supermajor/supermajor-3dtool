@@ -39,7 +39,7 @@ if (NO_3D_ROUTES.test(window.location.pathname)) {
   const whenIdle = () =>
     'requestIdleCallback' in window
       ? (window as any).requestIdleCallback(addCdnScript, { timeout: 2000 })
-      : window.setTimeout(addCdnScript, 1);
+      : globalThis.setTimeout(addCdnScript, 1);
   if (document.readyState === 'complete') whenIdle();
   else window.addEventListener('load', whenIdle, { once: true });
 } else {

@@ -23,6 +23,7 @@ export const EnvironmentLibraryPicker: React.FC<EnvironmentLibraryPickerProps> =
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingEnvId, setLoadingEnvId] = useState<string | null>(null);
   const selectTimerRef = useRef<number | null>(null);
+  const selectTokenRef = useRef(0);
 
   useEffect(() => {
     if (activeId) loadedEnvIds.add(activeId);
@@ -30,6 +31,7 @@ export const EnvironmentLibraryPicker: React.FC<EnvironmentLibraryPickerProps> =
 
   useEffect(() => {
     return () => {
+      selectTokenRef.current += 1;
       if (selectTimerRef.current !== null) {
         window.clearTimeout(selectTimerRef.current);
       }
@@ -43,18 +45,36 @@ export const EnvironmentLibraryPicker: React.FC<EnvironmentLibraryPickerProps> =
       window.clearTimeout(selectTimerRef.current);
       selectTimerRef.current = null;
     }
+    const token = ++selectTokenRef.current;
     if (loadedEnvIds.has(id)) {
       setLoadingEnvId(null);
       onSelect(id);
       return;
     }
+
     setLoadingEnvId(id);
-    selectTimerRef.current = window.setTimeout(() => {
-      selectTimerRef.current = null;
+
+    const env = ENVS.find((e) => e.id === id);
+    const imgUrl = env?.img || '';
+    const preloadPromise = /^https?:/i.test(imgUrl)
+      ? fetch(imgUrl, { mode: 'cors' })
+          .then((res) => (res.ok ? res.arrayBuffer() : null))
+          .catch(() => null)
+      : Promise.resolve(null);
+
+    const minDelayPromise = new Promise<void>((resolve) => {
+      selectTimerRef.current = window.setTimeout(() => {
+        selectTimerRef.current = null;
+        resolve();
+      }, 3000);
+    });
+
+    Promise.all([minDelayPromise, preloadPromise]).then(() => {
+      if (selectTokenRef.current !== token) return;
       loadedEnvIds.add(id);
       setLoadingEnvId(null);
       onSelect(id);
-    }, 3000);
+    });
   };
 
   const q = searchQuery.trim().toLowerCase();
@@ -161,30 +181,26 @@ export const EnvironmentLibraryPicker: React.FC<EnvironmentLibraryPickerProps> =
         )}
       </div>
 
-      {!isCategoryOpen && (
-        <>
-          {filteredEnvs.length === 0 ? (
-            <div className="envsphere-empty">
-              <div>No environments found</div>
-              {allMatchesCount > 0 && (
-                <button
-                  type="button"
-                  className="env-search-switch-all"
-                  onClick={() => setEnvCategory('all')}
-                >
-                  Show {allMatchesCount} in All Environments
-                </button>
-              )}
-            </div>
-          ) : (
-            <EnvSphereGrid
-              envs={filteredEnvs}
-              activeId={activeId}
-              loadingId={loadingEnvId}
-              onSelect={handleSelectWithDelay}
-            />
+      {filteredEnvs.length === 0 ? (
+        <div className="envsphere-empty">
+          <div>No environments found</div>
+          {allMatchesCount > 0 && (
+            <button
+              type="button"
+              className="env-search-switch-all"
+              onClick={() => setEnvCategory('all')}
+            >
+              Show {allMatchesCount} in All Environments
+            </button>
           )}
-        </>
+        </div>
+      ) : (
+        <EnvSphereGrid
+          envs={filteredEnvs}
+          activeId={activeId}
+          loadingId={loadingEnvId}
+          onSelect={handleSelectWithDelay}
+        />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Publish service.
  *
  * Publishing serializes the COMPLETE project (every model + each model's full
@@ -278,6 +278,7 @@ export interface PublishedProject {
   defaultModelId: string;
   models: PublishedModel[];
   publishedBy?: { id?: string; email?: string; name?: string };
+  shareToWeb?: boolean;
   isPrivateRestrictOn?: boolean;
   /** Which entries show on the published page; unset entries count as on. */
   viewerModes?: {
@@ -1515,7 +1516,7 @@ export async function retryPublishToS3(
  */
 export async function republishProjectMetadata(
   projectId: string,
-  patch: Partial<Pick<PublishedProject, 'viewerModes' | 'isPrivateRestrictOn'>>,
+  patch: Partial<Pick<PublishedProject, 'viewerModes' | 'isPrivateRestrictOn' | 'shareToWeb'>>,
   currentUser?: { id?: string; email?: string; firstName?: string; lastName?: string }
 ): Promise<{ result: PublishResult; payload: PublishedProject } | null> {
   const existing = lastPublishSnapshotMap.get(projectId)?.payload

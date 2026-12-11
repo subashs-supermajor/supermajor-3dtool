@@ -146,19 +146,36 @@ export function isPartListed(mesh: any, names: string[]): boolean {
   });
 }
 
+/**
+ * The meshes that the listed names refer to. Each name matches its exact mesh
+ * or material name(s) first; only a name with no exact match anywhere falls
+ * back to the loose match, so "Body_Chrome" no longer also catches "Body".
+ */
+export function listedParts<T>(meshes: T[], names: string[]): Set<T> {
+  const out = new Set<T>();
+  for (const name of names) {
+    const hNorm = normalizePartName(name);
+    if (!hNorm) continue;
+    const exact = meshes.filter((mesh: any) => {
+      if (normalizePartName(mesh.name) === hNorm) return true;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      return mats.some((m: any) => normalizePartName(m?.name) === hNorm);
+    });
+    for (const m of exact.length ? exact : meshes.filter((mesh) => isPartListed(mesh, [name]))) out.add(m);
+  }
+  return out;
+}
+
 /** Hide the parts listed in hiddenParts (matched by mesh or material name), or the whole model. */
 export function applyPartVisibility(mv: any, hiddenList: string[], isSceneHidden = false): void {
   const scene = getThreeScene(mv);
   if (!scene) return;
 
+  const meshes: any[] = [];
   scene.traverse?.((obj: any) => {
-    if (obj.isMesh && !isNonModelMesh(obj)) {
-      if (isSceneHidden) {
-        obj.visible = false;
-        return;
-      }
-      obj.visible = !isPartListed(obj, hiddenList);
-    }
+    if (obj.isMesh && !isNonModelMesh(obj)) meshes.push(obj);
   });
+  const hidden = isSceneHidden ? null : listedParts(meshes, hiddenList);
+  for (const obj of meshes) obj.visible = hidden ? !hidden.has(obj) : false;
   queueModelViewerRender(mv);
 }

@@ -1,5 +1,7 @@
 import { SceneConfig } from '../types';
 import { toDisplayExposure } from './sceneDefaults';
+import { configFingerprint } from './versionSnapshot';
+import { ensureVariantSettings } from './variantIsolation';
 
 export interface DiffItem {
   label: string;
@@ -388,4 +390,44 @@ export function computeDetailedConfigDiff(
   });
 
   return categories;
+}
+
+/** One setting that differs between a saved version and the current scene. */
+export interface VersionDifference {
+  group: string;
+  label: string;
+  /** Value in the saved version. */
+  before: string;
+  /** Value in the current scene. */
+  after: string;
+}
+
+/** Flat list of the settings that differ between a saved version and the current scene. */
+export function listVersionDifferences(version: SceneConfig, current: SceneConfig): VersionDifference[] {
+  return computeDetailedConfigDiff(version, current).flatMap((cat) =>
+    cat.items
+      .filter((i) => i.status !== 'unchanged')
+      .map((i) => ({ group: cat.title, label: i.label, before: i.before, after: i.after }))
+  );
+}
+
+/** Shown name of a version, without the "Auto-save: " prefix auto-saves carry. */
+export function versionDisplayName(v: { name?: string; note?: string }): string {
+  let name = (v.name || v.note || 'Untitled version').replace(/^Auto-save:\s*/i, '');
+  // Backups of backups nest their names; keep only the innermost one.
+  const nested = /^(?:Backup before restoring|Before restoring)\s*"(.*)"$/i;
+  let inner = name;
+  while (nested.test(inner)) inner = inner.replace(nested, '$1');
+  if (inner !== name) name = `Before restoring "${inner}"`;
+  return name;
+}
+
+/** Fingerprint of a scene after the same normalisation the editor applies, for "is this the same scene?" checks. */
+export function sceneKey(cfg?: SceneConfig | null): string {
+  if (!cfg) return '';
+  try {
+    return configFingerprint(ensureVariantSettings(cfg));
+  } catch {
+    return configFingerprint(cfg);
+  }
 }
